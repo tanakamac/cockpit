@@ -7,12 +7,8 @@ AIエージェント同士の連携を、グラフとして可視化するダッ
 ## 開発
 
 このリポジトリは [Claude Code](https://code.claude.com) での開発を前提にしています。
-
-1. リポジトリを clone して、そのフォルダで `claude` を起動する
-2. フォルダを信頼（trust）すると、[pstack-claude](https://github.com/michael-denyer/pstack-claude) のプラグイン導入を促されるので、インストールする
-3. `/pstack:poteto-mode` から作業を始める
-
-プロジェクトの方針は [CLAUDE.md](./CLAUDE.md) を参照してください。
+リポジトリを clone して、そのフォルダで `claude` を起動してください。
+プロジェクトの方針は [CLAUDE.md](./CLAUDE.md) にあります。
 
 ## ライセンス
 
