@@ -2,13 +2,48 @@
 
 AIエージェント同士の連携を、グラフとして可視化するダッシュボード。
 
-> 開発初期段階です。
+> 開発初期段階です。いまは Claude Code のセッションと cockpit の間でやり取りできることを確かめる段階です。
+
+## しくみ
+
+- **cockpit**（`tui/`）：ターミナルで動く Rust のアプリ。外部 crate に依存しません。
+- **cockpit-bridge**（`mod/cockpit-bridge/`）：Claude Code の mod。セッションで起きたこと（サブエージェントの起動、ツールの実行、ターンの終了）を cockpit に送り、cockpit で打ったメッセージをそのセッションのプロンプトとして送り込みます。
+
+両者は Unix ソケット（既定 `/tmp/cockpit.sock`）でつながります。
+
+## 手元で試す
+
+必要なもの：Rust、mod が使える Claude Code（v2.1.287 以降）。macOS か Linux。
+
+1. cockpit を起動する
+
+   ```sh
+   cargo run --manifest-path tui/Cargo.toml
+   ```
+
+   `cockpit: /tmp/cockpit.sock で待ち受け中` と出れば準備完了です。
+
+2. 別のターミナルで、mod を読み込んで Claude Code を起動する（作業したいプロジェクトのフォルダで）
+
+   ```sh
+   claude --plugin-dir /path/to/cockpit/mod/cockpit-bridge
+   ```
+
+   読み込まれたかは、Claude Code で `/plugin` を開くと `1 mod active · cockpit-bridge` のように表示されます。
+
+3. Claude Code でサブエージェントを使う作業を頼むと、cockpit にイベントが1行ずつ流れます。
+
+4. cockpit に文字を打って Enter を押すと、そのセッションへプロンプトとして届きます。セッションが複数あるときは `/ls` で一覧を出し、`/use 番号` で送り先を選びます。
+
+うまくいかないとき：
+
+- 組織のアカウント（Team / Enterprise）では、管理者の設定で mod が読み込まれないことがあります。
+- ソケットの場所を変えるときは、cockpit を `--socket <パス>` で起動し、mod の `socketPath` 設定を同じ値にします。
 
 ## 開発
 
 このリポジトリは [Claude Code](https://code.claude.com) での開発を前提にしています。
-リポジトリを clone して、そのフォルダで `claude` を起動してください。
-プロジェクトの方針は [CLAUDE.md](./CLAUDE.md) にあります。
+プロジェクトの方針とコマンドは [CLAUDE.md](./CLAUDE.md) にあります。
 
 ## ライセンス
 

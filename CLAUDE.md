@@ -34,4 +34,18 @@ AIエージェント同士の連携（呼び出し・メッセージ・委譲）
 
 ## 技術スタック
 
-未確定。決まり次第ここに、ビルド・テスト・Lint のコマンドを書く。
+- **cockpit 本体（`tui/`）**：Rust の TUI。外部 crate への依存はゼロを保つ（JSON・HTTP は自前の最小実装）。
+  依存を足す必要が出たら、まず相談する。
+- **cockpit-bridge（`mod/cockpit-bridge/`）**：各 Claude Code セッションに入れる mod（TypeScript、依存なし）。
+  セッションのイベントを cockpit に送り、cockpit からのメッセージを `$.prompt.submit` でプロンプトとして送り込む。
+- **通信**：cockpit が開く Unix ソケット（既定 `/tmp/cockpit.sock`、権限 0600）上の HTTP/1.1。
+  - `POST /events`：mod → cockpit。本文は `{"session":{"id","cwd"},"event":{"kind",...}}`
+  - `GET /inbox?session=<id>&wait=<ms>`：mod が待ち受けるロングポーリング。`{"messages":[...]}` を返す
+  - イベントの種類は `tui/src/event.rs` と `mod/cockpit-bridge/hooks/register.ts` の `BridgeEvent` を必ず同時に変える
+
+## コマンド
+
+- テスト：`cargo test --manifest-path tui/Cargo.toml` と `node --test mod/tests/bridge.test.ts`
+  （mod のテストの最後は本物の cockpit を起動して通しで確かめるので、先に `cargo build` しておく）
+- Lint：`cargo clippy --manifest-path tui/Cargo.toml --all-targets -- -D warnings` と `cargo fmt --manifest-path tui/Cargo.toml --check`
+- 手元で試す：README の「手元で試す」を参照
