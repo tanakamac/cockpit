@@ -6,16 +6,30 @@
 use crate::event::{Envelope, Event};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 1セッションが覚えておくイベント数の上限。
 const MAX_EVENTS_PER_SESSION: usize = 10_000;
+
+/// 受け取った時刻（UNIX エポックからのミリ秒）付きのイベント。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stamped {
+    pub at_ms: u64,
+    pub event: Event,
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug)]
 pub struct Session {
     pub id: String,
     pub cwd: String,
-    pub events: Vec<Event>,
+    pub events: Vec<Stamped>,
     pub ended: bool,
     outbox: VecDeque<String>,
 }
@@ -68,6 +82,10 @@ impl Hub {
     }
 
     pub fn record(&self, env: Envelope) {
+        self.record_at(env, now_ms());
+    }
+
+    pub fn record_at(&self, env: Envelope, at_ms: u64) {
         let mut state = self.lock();
         let s = state.session_mut(&env.session_id);
         if !env.cwd.is_empty() {
@@ -81,7 +99,10 @@ impl Hub {
         if s.events.len() >= MAX_EVENTS_PER_SESSION {
             s.events.remove(0);
         }
-        s.events.push(env.event);
+        s.events.push(Stamped {
+            at_ms,
+            event: env.event,
+        });
     }
 
     /// 既知のセッションに送る。知らないセッションなら false。
@@ -132,7 +153,7 @@ impl Hub {
             .collect()
     }
 
-    pub fn events(&self, session_id: &str) -> Vec<Event> {
+    pub fn events(&self, session_id: &str) -> Vec<Stamped> {
         self.lock()
             .sessions
             .iter()

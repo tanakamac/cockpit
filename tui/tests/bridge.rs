@@ -74,7 +74,7 @@ fn events_flow_in_and_messages_flow_out() {
         204
     );
     assert_eq!(seen.lock().unwrap().len(), 3);
-    assert!(matches!(hub.events("s1")[1], Event::AgentSpawn { .. }));
+    assert!(matches!(hub.events("s1")[1].event, Event::AgentSpawn { .. }));
 
     // mod のロングポーリング：TUI がメッセージを入れたら待たずに返る。
     let poller = {

@@ -159,7 +159,7 @@ function socketFetch(socketPath: string) {
 
 test("本物の cockpit と通しでやり取りできる", { skip: !existsSync(binary) && "先に cargo build してください" }, async () => {
   const socketPath = join(tmpdir(), `cockpit-e2e-${process.pid}.sock`);
-  const tui = spawn(binary, ["--socket", socketPath], { stdio: ["pipe", "pipe", "inherit"] });
+  const tui = spawn(binary, ["--headless", "--socket", socketPath], { stdio: ["pipe", "pipe", "inherit"] });
   let output = "";
   let stopped = false;
   tui.stdout.setEncoding("utf8");
@@ -199,7 +199,7 @@ test("本物の cockpit と通しでやり取りできる", { skip: !existsSync(
     assert.deepEqual(submitted, ["ログイン機能を追加して"]);
   } finally {
     stopped = true;
-    tui.stdin.end("/quit\n");
+    tui.stdin.end();
     await new Promise((r) => tui.once("exit", r));
   }
   assert.equal(existsSync(socketPath), false, "cockpit は終了時にソケットを片付ける");
