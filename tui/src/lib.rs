@@ -15,6 +15,7 @@ pub mod render;
 pub mod server;
 pub mod svg;
 pub mod term;
+pub mod yaml;
 
 use std::path::PathBuf;
 
