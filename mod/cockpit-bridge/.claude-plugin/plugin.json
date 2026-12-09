@@ -1,0 +1,14 @@
+{
+  "name": "cockpit-bridge",
+  "version": "0.1.0",
+  "description": "Claude Code のセッションを cockpit（TUI）につなぎ、エージェントの動きを送り、cockpit からのメッセージを受け取る",
+  "license": "AGPL-3.0-only",
+  "userConfig": {
+    "socketPath": {
+      "type": "string",
+      "title": "cockpit のソケット",
+      "description": "cockpit が待ち受ける Unix ソケットのパス。cockpit の --socket と合わせる",
+      "default": "/tmp/cockpit.sock"
+    }
+  }
+}
