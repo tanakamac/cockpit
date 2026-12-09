@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! 見本のセッション。描画のテストと、PR 用のプレビュー画像（`cockpit preview`）に使う。
+//! 実物と同じくイベント列から組み立てるので、モデルの通し確認にもなる。
+
+use crate::app::{App, Key};
+use crate::event::Event;
+use crate::hub::Stamped;
+use crate::model::{SessionGraph, build};
+
+struct Script {
+    t: u64,
+    out: Vec<Stamped>,
+}
+
+impl Script {
+    fn new(t: u64) -> Script {
+        Script {
+            t,
+            out: vec![Stamped {
+                at_ms: t,
+                event: Event::SessionStart { interactive: true },
+            }],
+        }
+    }
+    fn wait(&mut self, ms: u64) -> &mut Self {
+        self.t += ms;
+        self
+    }
+    fn push(&mut self, event: Event) -> &mut Self {
+        self.t += 200;
+        self.out.push(Stamped { at_ms: self.t, event });
+        self
+    }
+    fn spawn(&mut self, id: &str, ty: &str, model: &str, desc: &str) -> &mut Self {
+        self.push(Event::AgentSpawn {
+            agent: Some(id.into()),
+            parent: None,
+            agent_type: ty.into(),
+            description: desc.into(),
+            model: Some(model.into()),
+        })
+    }
+    fn tool(&mut self, agent: Option<&str>, tool: &str, ok: Option<bool>) -> &mut Self {
+        let call = format!("call-{}", self.out.len());
+        let agent = agent.map(str::to_owned);
+        self.push(Event::ToolCall {
+            agent: agent.clone(),
+            tool: tool.into(),
+            call_id: call.clone(),
+        });
+        if let Some(ok) = ok {
+            self.wait(1_500).push(Event::ToolDone {
+                agent,
+                tool: tool.into(),
+                call_id: call,
+                ok,
+            });
+        }
+        self
+    }
+    fn done(&mut self, agent: Option<&str>) -> &mut Self {
+        self.wait(2_000).push(Event::TurnComplete {
+            agent: agent.map(str::to_owned),
+            reason: "answer".into(),
+            duration_ms: 0,
+        })
+    }
+}
+
+/// pstack の Feature プレイブックを、実装→検証ループが4周目に入ったところまで進めた例。
+fn feature(t0: u64) -> SessionGraph {
+    let mut s = Script::new(t0);
+    s.tool(None, "Read", Some(true)).tool(None, "Grep", Some(true));
+    s.spawn("ex", "Explore", "claude-haiku-5-5", "既存の認証まわりを調べる")
+        .tool(Some("ex"), "Grep", Some(true))
+        .tool(Some("ex"), "Read", Some(true))
+        .done(Some("ex"));
+    let rounds = [(false, true), (true, false), (true, true), (true, true)];
+    for (i, (api_ok, ui_ok)) in rounds.iter().enumerate() {
+        let (api, ui) = (format!("api{i}"), format!("ui{i}"));
+        s.spawn(&api, "poteto-agent", "claude-sonnet-5-5", "API を実装（ログイン）");
+        if i < 2 {
+            s.spawn(&ui, "impl-ui", "claude-sonnet-5-5", "ログイン画面を実装");
+        }
+        s.tool(Some(&api), "Edit", Some(true))
+            .tool(Some(&api), "Bash", Some(true));
+        if i < 2 {
+            s.tool(Some(&ui), "Edit", Some(true))
+                .tool(Some(&ui), "Bash", Some(*ui_ok))
+                .done(Some(&ui));
+        }
+        if i == 3 {
+            // 4周目は実行中。
+            s.tool(Some(&api), "Bash", None);
+            break;
+        }
+        s.tool(Some(&api), "Bash", Some(*api_ok)).done(Some(&api));
+        s.tool(None, "Bash", Some(*api_ok && *ui_ok));
+    }
+    build("7f3a91c2-feature", "/Users/me/shop-web", &s.out)
+}
+
+/// 同じ修正を5周くり返して、NG のまま止まったバグ修正の例。
+fn bugfix(t0: u64) -> SessionGraph {
+    let mut s = Script::new(t0);
+    s.spawn("re", "reproducer", "claude-haiku-5-5", "二重送信を再現")
+        .tool(Some("re"), "Bash", Some(true))
+        .done(Some("re"));
+    for i in 0..5 {
+        let id = format!("fix{i}");
+        s.spawn(&id, "fixer", "claude-sonnet-5-5", "ボタンの二重送信を直す")
+            .tool(Some(&id), "Edit", Some(true))
+            .tool(Some(&id), "Bash", Some(false))
+            .done(Some(&id));
+    }
+    s.done(None);
+    build("c41d07be-bugfix", "/Users/me/form-lib", &s.out)
+}
+
+/// 見本の画面状態と、そのときの「現在時刻」。
+pub fn sample_app() -> (App, u64) {
+    let t0 = 1_765_000_000_000;
+    let mut app = App::new("/tmp/cockpit.sock");
+    app.set_graphs(vec![feature(t0), bugfix(t0 + 60_000)]);
+    // 実行中の API 実装ノードを選んだ状態にする。
+    app.handle(Key::Down);
+    app.handle(Key::Down);
+    app.sent.insert(
+        "7f3a91c2-feature".into(),
+        vec!["リダイレクト先は /dashboard にして".into()],
+    );
+    (app, t0 + 26 * 60_000 + 40_000)
+}
+
+/// 2つ目のセッションを選び、送信文を入力している途中の状態。
+pub fn sample_app_typing() -> (App, u64) {
+    let (mut app, now) = sample_app();
+    app.handle(Key::Right);
+    app.handle(Key::Enter);
+    for c in "原因の調査からやり直して".chars() {
+        app.handle(Key::Char(c));
+    }
+    (app, now)
+}

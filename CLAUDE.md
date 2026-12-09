@@ -34,7 +34,7 @@ AIエージェント同士の連携（呼び出し・メッセージ・委譲）
 
 ## 技術スタック
 
-- **cockpit 本体（`tui/`）**：Rust の TUI。外部 crate への依存はゼロを保つ（JSON・HTTP は自前の最小実装）。
+- **cockpit 本体（`tui/`）**：Rust の TUI。外部 crate への依存はゼロを保つ（JSON・HTTP・端末描画は自前の最小実装）。
   依存を足す必要が出たら、まず相談する。
 - **cockpit-bridge（`mod/cockpit-bridge/`）**：各 Claude Code セッションに入れる mod（TypeScript、依存なし）。
   セッションのイベントを cockpit に送り、cockpit からのメッセージを `$.prompt.submit` でプロンプトとして送り込む。
@@ -49,3 +49,11 @@ AIエージェント同士の連携（呼び出し・メッセージ・委譲）
   （mod のテストの最後は本物の cockpit を起動して通しで確かめるので、先に `cargo build` しておく）
 - Lint：`cargo clippy --manifest-path tui/Cargo.toml --all-targets -- -D warnings` と `cargo fmt --manifest-path tui/Cargo.toml --check`
 - 手元で試す：README の「手元で試す」を参照
+- 画面の見本：`cargo run --manifest-path tui/Cargo.toml -- preview <出力先>` で SVG を書き出す。
+  UI を変えた PR では、これを `ui-previews` ブランチの `pr-<番号>/` に置いて PR 本文に貼る（main にはコミットしない）
+
+## 画面の作り
+
+- 描画は「状態 → フレーム（文字の格子）」の純粋関数（`render.rs`）。端末（`ansi.rs`）と SVG（`svg.rs`）は同じフレームを変換するだけ。
+- 端末の制御は `stty` に任せる（raw モードと画面サイズ）。macOS / Linux 前提。
+- `--headless` は画面を使わない行モード（イベントを1行ずつ出力し、標準入力の行を直近のセッションへ送る）。mod の通しテストはこれを使う。

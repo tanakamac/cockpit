@@ -1,101 +1,171 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! いまは疎通確認用の行ベース UI。届いたイベントを1行ずつ表示し、入力した行を選択中のセッションへ送る。
+//! cockpit の入口。
+//!
+//! - `cockpit [--socket <パス>]`：セッションを待ち受けて、画面に縦のフロー図を描く
+//! - `cockpit --headless`：画面を使わない。届いたイベントを1行ずつ出し、標準入力の各行を
+//!   直近に動いたセッションへ送る（スクリプトやテスト用）
+//! - `cockpit preview <出力先>`：見本の画面を SVG に書き出す（PR やドキュメント用）
 
-use cockpit::event::short;
-use cockpit::hub::Hub;
+use cockpit::app::{Action, App};
+use cockpit::hub::{Hub, now_ms};
+use cockpit::model::build;
 use cockpit::server::{OnEnvelope, Server};
-use std::io::{self, BufRead, Write};
+use cockpit::{ansi, fixtures, render, svg, term};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
-const HELP: &str = "\
-コマンド:
-  /ls          セッション一覧
-  /use <番号>   送信先のセッションを選ぶ
-  /help        このヘルプ
-  /quit        終了
-それ以外の行は、選択中のセッションへメッセージとして送ります。";
-
-fn label(id: &str, cwd: &str) -> String {
-    let dir = Path::new(cwd).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if dir.is_empty() {
-        short(id).to_owned()
-    } else {
-        format!("{dir}:{}", short(id))
-    }
+enum Msg {
+    Input(Vec<u8>),
+    Changed,
+    InputClosed,
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let path = cockpit::socket_path(&args, std::env::var("COCKPIT_SOCKET").ok());
-    let hub = Hub::new();
-    let on_envelope: OnEnvelope = Arc::new(|env| {
-        println!("[{}] {}", label(&env.session_id, &env.cwd), env.event.describe());
-    });
-    let server = match Server::start(&path, hub.clone(), on_envelope) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("cockpit: ソケットを開けません: {e}");
+    if args.get(1).map(String::as_str) == Some("preview") {
+        let dir = args.get(2).map(String::as_str).unwrap_or("preview");
+        if let Err(e) = preview(Path::new(dir)) {
+            eprintln!("cockpit preview: {e}");
             std::process::exit(1);
         }
+        return;
+    }
+    let path = cockpit::socket_path(&args, std::env::var("COCKPIT_SOCKET").ok());
+    let result = if args.iter().any(|a| a == "--headless") {
+        headless(&path)
+    } else {
+        run(&path)
     };
-    println!(
-        "cockpit: {} で待ち受け中。/help でコマンド一覧。",
-        server.path().display()
-    );
+    if let Err(e) = result {
+        eprintln!("cockpit: {e}");
+        std::process::exit(1);
+    }
+}
 
-    let mut selected: Option<String> = None;
-    let stdin = io::stdin();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        let line = line.trim();
-        if line.is_empty() {
+fn preview(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let shots = [
+        ("sessions.svg", fixtures::sample_app(), 140, 44),
+        ("typing.svg", fixtures::sample_app_typing(), 140, 44),
+        ("empty.svg", (App::new("/tmp/cockpit.sock"), 0), 100, 24),
+    ];
+    for (name, (app, now), w, h) in shots {
+        let path = dir.join(name);
+        std::fs::write(&path, svg::to_svg(&render::render(&app, now, w, h)))?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
+fn headless(path: &Path) -> io::Result<()> {
+    let hub = Hub::new();
+    let on_envelope: OnEnvelope = Arc::new(|env| {
+        println!("[{}] {}", cockpit::event::short(&env.session_id), env.event.describe());
+    });
+    let server = Server::start(path, hub.clone(), on_envelope)?;
+    println!("cockpit: {} で待ち受け中", server.path().display());
+    for line in io::stdin().lines() {
+        let line = line?;
+        let text = line.trim();
+        if text.is_empty() {
             continue;
         }
-        let sessions = hub.sessions();
-        match line.split_once(' ').map_or((line, ""), |(a, b)| (a, b.trim())) {
-            ("/quit", _) => break,
-            ("/help", _) => println!("{HELP}"),
-            ("/ls", _) => {
-                if sessions.is_empty() {
-                    println!("（まだセッションがありません）");
+        match hub.sessions().last() {
+            Some(s) if hub.send(&s.id, text) => println!("→ {} へ送信", cockpit::event::short(&s.id)),
+            _ => println!("送信先のセッションがありません"),
+        }
+    }
+    Ok(())
+}
+
+fn run(path: &Path) -> io::Result<()> {
+    let hub = Hub::new();
+    let (tx, rx) = mpsc::channel::<Msg>();
+    let changed = tx.clone();
+    let on_envelope: OnEnvelope = Arc::new(move |_| {
+        let _ = changed.send(Msg::Changed);
+    });
+    let server = Server::start(path, hub.clone(), on_envelope)?;
+
+    // キー入力は別スレッドで読み、メインのループに渡す。
+    let input = tx.clone();
+    thread::spawn(move || {
+        let mut stdin = io::stdin();
+        let mut buf = [0u8; 256];
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) | Err(_) => {
+                    let _ = input.send(Msg::InputClosed);
+                    return;
                 }
-                for (i, s) in sessions.iter().enumerate() {
-                    let mark = if selected.as_deref() == Some(s.id.as_str()) {
-                        "*"
-                    } else {
-                        " "
-                    };
-                    let state = if s.ended { "終了" } else { "接続中" };
-                    println!(
-                        "{mark}{}: {}  {state}  イベント{}件",
-                        i + 1,
-                        label(&s.id, &s.cwd),
-                        s.event_count
-                    );
-                }
-            }
-            ("/use", n) => match n.parse::<usize>().ok().and_then(|n| sessions.get(n.wrapping_sub(1))) {
-                Some(s) => {
-                    selected = Some(s.id.clone());
-                    println!("送信先: {}", label(&s.id, &s.cwd));
-                }
-                None => println!("番号が正しくありません。/ls で確認してください。"),
-            },
-            _ if line.starts_with('/') => println!("知らないコマンドです。/help を見てください。"),
-            _ => {
-                // 1つしかなければ自動で選ぶ。
-                if selected.is_none() && sessions.len() == 1 {
-                    selected = Some(sessions[0].id.clone());
-                }
-                match &selected {
-                    Some(id) if hub.send(id, line) => println!("→ 送信しました（次の受信で届きます）"),
-                    _ => println!("送信先がありません。/ls と /use で選んでください。"),
+                Ok(n) => {
+                    if input.send(Msg::Input(buf[..n].to_vec())).is_err() {
+                        return;
+                    }
                 }
             }
         }
-        let _ = io::stdout().flush();
+    });
+
+    let screen = term::Screen::enter()?;
+    // パニックしても端末を元に戻す。
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = io::stdout().write_all(b"\x1b[0m\x1b[?25h\x1b[?1049l");
+        let _ = std::process::Command::new("stty").arg("sane").status();
+        default_hook(info);
+    }));
+
+    let mut app = App::new(&server.path().display().to_string());
+    let mut pending: Vec<u8> = Vec::new();
+    let mut out = io::stdout();
+    let mut last_size = (0, 0);
+    loop {
+        let graphs = hub
+            .sessions()
+            .into_iter()
+            .map(|s| build(&s.id, &s.cwd, &hub.events(&s.id)))
+            .collect();
+        app.set_graphs(graphs);
+        let size = term::size();
+        if size != last_size {
+            out.write_all(b"\x1b[2J")?;
+            last_size = size;
+        }
+        let frame = render::render(&app, now_ms(), size.0, size.1);
+        out.write_all(ansi::to_ansi(&frame).as_bytes())?;
+        out.flush()?;
+
+        // 実行中の経過時間のため、何もなくても0.5秒ごとに描き直す。
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(Msg::Input(bytes)) => {
+                pending.extend(bytes);
+                let (keys, used) = term::parse_keys(&pending);
+                pending.drain(..used);
+                for key in keys {
+                    match app.handle(key) {
+                        Action::Quit => {
+                            drop(screen);
+                            return Ok(());
+                        }
+                        Action::Send { session, text } => {
+                            if !hub.send(&session, &text) {
+                                app.notice = Some("送信できませんでした（セッションが見つかりません）".into());
+                            }
+                        }
+                        Action::None => {}
+                    }
+                }
+            }
+            Ok(Msg::Changed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Msg::InputClosed) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
-    drop(server);
+    drop(screen);
+    Ok(())
 }

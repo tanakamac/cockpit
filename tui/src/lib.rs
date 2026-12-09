@@ -2,11 +2,19 @@
 
 //! cockpit：Claude Code のセッションを外から見て、話しかけるための TUI。
 
+pub mod ansi;
+pub mod app;
 pub mod event;
+pub mod fixtures;
+pub mod frame;
 pub mod http;
 pub mod hub;
 pub mod json;
+pub mod model;
+pub mod render;
 pub mod server;
+pub mod svg;
+pub mod term;
 
 use std::path::PathBuf;
 
