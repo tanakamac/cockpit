@@ -2,22 +2,27 @@
 
 //! cockpit の入口。
 //!
-//! - `cockpit [--socket <パス>]`：セッションを待ち受けて、画面に縦のフロー図を描く
+//! - `cockpit`：実行中のセッションを待ち受けて描く（LIVE）。Tab で定義の表示（SIM）に切り替え
+//! - `cockpit sim`：定義の表示（SIM）から始める
 //! - `cockpit --headless`：画面を使わない。届いたイベントを1行ずつ出し、標準入力の各行を
 //!   直近に動いたセッションへ送る（スクリプトやテスト用）
-//! - `cockpit preview <出力先>`：見本の画面を SVG に書き出す（PR やドキュメント用）
+//! - `cockpit preview <出力先>`：見本の画面を SVG に書き出す（PR やドキュメント用）。
+//!   `--claude <フォルダ>` を付けると、そのフォルダの定義を SIM で描いて書き出す
+//!
+//! 共通のオプション：`--socket <パス>`、`--claude <.claude フォルダ>`（何度でも。省略時は
+//! 作業フォルダの `.claude` と `~/.claude`）
 
-use cockpit::app::{Action, App};
+use cockpit::app::{Action, App, View};
 use cockpit::hub::{Hub, now_ms};
 use cockpit::live::build;
 use cockpit::server::{OnEnvelope, Server};
-use cockpit::{ansi, fixtures, render, svg, term};
+use cockpit::{ansi, defs, fixtures, graph, render, svg, term};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 enum Msg {
     Input(Vec<u8>),
@@ -25,21 +30,48 @@ enum Msg {
     InputClosed,
 }
 
+/// 定義を読み直す間隔。保存した変更がこの間隔で画面に出る。
+const RELOAD_EVERY: Duration = Duration::from_secs(2);
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+/// `--claude` で渡された根。なければ既定（作業フォルダと ~/.claude）。
+fn roots(args: &[String]) -> Vec<PathBuf> {
+    let given: Vec<PathBuf> = args
+        .windows(2)
+        .filter(|w| w[0] == "--claude")
+        .map(|w| PathBuf::from(&w[1]))
+        .collect();
+    if !given.is_empty() {
+        return given;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    defs::default_roots(&cwd, home().as_deref())
+}
+
+fn load_definitions(roots: &[PathBuf]) -> Vec<graph::Graph> {
+    graph::definitions(&defs::load(roots), home().as_deref())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("preview") {
-        let dir = args.get(2).map(String::as_str).unwrap_or("preview");
-        if let Err(e) = preview(Path::new(dir)) {
-            eprintln!("cockpit preview: {e}");
-            std::process::exit(1);
+    let result = match args.get(1).map(String::as_str) {
+        Some("preview") => {
+            let dir = args
+                .get(2)
+                .filter(|a| !a.starts_with("--"))
+                .map(String::as_str)
+                .unwrap_or("preview");
+            let defs_roots = args.iter().any(|a| a == "--claude").then(|| roots(&args));
+            preview(Path::new(dir), defs_roots.as_deref())
         }
-        return;
-    }
-    let path = cockpit::socket_path(&args, std::env::var("COCKPIT_SOCKET").ok());
-    let result = if args.iter().any(|a| a == "--headless") {
-        headless(&path)
-    } else {
-        run(&path)
+        Some("sim") => run(&args, View::Sim),
+        _ if args.iter().any(|a| a == "--headless") => {
+            headless(&cockpit::socket_path(&args, std::env::var("COCKPIT_SOCKET").ok()))
+        }
+        _ => run(&args, View::Live),
     };
     if let Err(e) = result {
         eprintln!("cockpit: {e}");
@@ -47,18 +79,46 @@ fn main() {
     }
 }
 
-fn preview(dir: &Path) -> io::Result<()> {
+fn write_svg(dir: &Path, name: &str, app: &App, now: u64, w: usize, h: usize) -> io::Result<()> {
+    let path = dir.join(name);
+    std::fs::write(&path, svg::to_svg(&render::render(app, now, w, h)))?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+fn preview(dir: &Path, claude: Option<&[PathBuf]>) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    if let Some(roots) = claude {
+        // 実際の定義を SIM で、レーンごとに1枚ずつ。
+        let lanes = load_definitions(roots);
+        if lanes.is_empty() {
+            return Err(io::Error::other("定義が見つかりません"));
+        }
+        let mut app = App::new("");
+        app.view = View::Sim;
+        app.set_definitions(lanes);
+        write_svg(dir, "sim-overview.svg", &app, 0, 160, 56)?;
+        for i in 0..app.sim.graphs.len() {
+            let id = app.active_graph().map(|g| g.id.clone()).unwrap_or_default();
+            let name = format!(
+                "sim-{:02}-{}.svg",
+                i + 1,
+                id.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_")
+            );
+            write_svg(dir, &name, &app, 0, 160, 56)?;
+            app.handle(cockpit::app::Key::Right);
+        }
+        return Ok(());
+    }
     let shots = [
-        ("sessions.svg", fixtures::sample_app(), 140, 50),
-        ("typing.svg", fixtures::sample_app_typing(), 140, 50),
-        ("loop.svg", fixtures::sample_loop_app(), 120, 50),
+        ("sessions.svg", fixtures::sample_app(), 140, 52),
+        ("typing.svg", fixtures::sample_app_typing(), 140, 52),
+        ("loop.svg", fixtures::sample_loop_app(), 120, 52),
+        ("sim.svg", fixtures::sample_sim_app(), 140, 60),
         ("empty.svg", (App::new("/tmp/cockpit.sock"), 0), 100, 24),
     ];
     for (name, (app, now), w, h) in shots {
-        let path = dir.join(name);
-        std::fs::write(&path, svg::to_svg(&render::render(&app, now, w, h)))?;
-        println!("{}", path.display());
+        write_svg(dir, name, &app, now, w, h)?;
     }
     Ok(())
 }
@@ -84,14 +144,24 @@ fn headless(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn run(path: &Path) -> io::Result<()> {
+fn run(args: &[String], view: View) -> io::Result<()> {
+    let path = cockpit::socket_path(args, std::env::var("COCKPIT_SOCKET").ok());
+    let roots = roots(args);
     let hub = Hub::new();
     let (tx, rx) = mpsc::channel::<Msg>();
     let changed = tx.clone();
     let on_envelope: OnEnvelope = Arc::new(move |_| {
         let _ = changed.send(Msg::Changed);
     });
-    let server = Server::start(path, hub.clone(), on_envelope)?;
+    // SIM から始めるときは、ソケットが使えなくても（別の cockpit が動いていても）定義は見られる。
+    let server = match Server::start(&path, hub.clone(), on_envelope) {
+        Ok(s) => Some(s),
+        Err(e) if view == View::Sim => {
+            eprintln!("cockpit: LIVE は使えません（{e}）");
+            None
+        }
+        Err(e) => return Err(e),
+    };
 
     // キー入力は別スレッドで読み、メインのループに渡す。
     let input = tx.clone();
@@ -122,11 +192,21 @@ fn run(path: &Path) -> io::Result<()> {
         default_hook(info);
     }));
 
-    let mut app = App::new(&server.path().display().to_string());
+    let socket = server
+        .as_ref()
+        .map(|s| s.path().display().to_string())
+        .unwrap_or_else(|| "（使えません）".into());
+    let mut app = App::new(&socket);
+    app.view = view;
     let mut pending: Vec<u8> = Vec::new();
     let mut out = io::stdout();
     let mut last_size = (0, 0);
+    let mut last_reload: Option<Instant> = None;
     loop {
+        if last_reload.is_none_or(|t| t.elapsed() >= RELOAD_EVERY) {
+            app.set_definitions(load_definitions(&roots));
+            last_reload = Some(Instant::now());
+        }
         let graphs = hub
             .sessions()
             .into_iter()

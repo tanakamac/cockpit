@@ -15,6 +15,7 @@ pub mod json;
 pub mod live;
 pub mod render;
 pub mod server;
+pub mod sim;
 pub mod svg;
 pub mod term;
 pub mod yaml;

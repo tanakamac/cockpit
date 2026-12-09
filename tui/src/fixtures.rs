@@ -170,3 +170,93 @@ pub fn sample_loop_app() -> (App, u64) {
     app.set_graphs(vec![review_loop(t0)]);
     (app, t0 + 9 * 60_000)
 }
+
+/// SIM の見本：実装 → 検査 → レビュー → QA のプレイブックを、差し戻しのループに入ったところまで進めた状態。
+pub fn sample_sim_app() -> (App, u64) {
+    use crate::defs::{parse_agent, parse_skill};
+    use std::collections::HashSet;
+    use std::path::Path;
+    let agents = [
+        (
+            "implementer",
+            "claude-sonnet-5-5",
+            "小さな単位で実装してコミットする",
+            "Read, Edit, Bash",
+        ),
+        (
+            "reviewer",
+            "claude-fable-5-2",
+            "差分を読み、問題があれば差し戻す",
+            "Read, Grep",
+        ),
+        ("qa", "claude-haiku-5-5", "実際に動かして確かめる", "Bash"),
+    ]
+    .map(|(name, model, desc, tools)| {
+        let md = format!("---\nname: {name}\nmodel: {model}\ndescription: {desc}\ntools: {tools}\n---\n");
+        parse_agent(Path::new(&format!("/Users/me/shop-web/.claude/agents/{name}.md")), &md).expect("agent")
+    });
+    let names: HashSet<String> = agents.iter().map(|a| a.name.clone()).collect();
+    let ship = "\
+---
+name: ship
+description: 実装からレビュー、QA まで
+cockpit:
+  steps:
+    - id: plan
+      by: main
+      does: 影響範囲を追い、タスクに分ける
+      next: [implement]
+    - id: implement
+      by: implementer
+      does: 小さな単位で実装してコミットする
+      next: [check]
+    - id: check
+      by: harness:test
+      does: テストと Lint を通す
+      next: [review, implement]
+    - id: review
+      by: reviewer
+      does: 差分を読み、問題があれば差し戻す
+      next: [implement, qa]
+    - id: qa
+      by: qa
+      does: 実際に動かして確かめる
+      next: [done]
+---
+";
+    let notes = "---\nname: release-notes\ndescription: タグ間のコミットからリリースノートを書く\n---\n";
+    let defs = crate::defs::Defs {
+        skills: vec![
+            parse_skill(
+                Path::new("/Users/me/shop-web/.claude/skills/ship/SKILL.md"),
+                ship,
+                &names,
+            )
+            .expect("skill"),
+            parse_skill(
+                Path::new("/Users/me/.claude/skills/release-notes/SKILL.md"),
+                notes,
+                &names,
+            )
+            .expect("skill"),
+        ],
+        agents: agents.to_vec(),
+        problems: vec![],
+    };
+    let mut app = App::new("/tmp/cockpit.sock");
+    app.view = crate::app::View::Sim;
+    app.set_definitions(crate::graph::definitions(&defs, Some(Path::new("/Users/me"))));
+    // plan → implement → check → review → implement（差し戻し）→ check → review（2周目）まで進める。
+    for key in [
+        Key::Enter,
+        Key::Enter,
+        Key::Enter,
+        Key::Enter,
+        Key::Enter,
+        Key::Enter,
+        Key::Enter,
+    ] {
+        app.handle(key);
+    }
+    (app, 0)
+}

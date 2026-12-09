@@ -79,6 +79,8 @@ pub struct Node {
     pub visits: Vec<Visit>,
     /// 補足の1行（エージェントの使えるツールなど）。
     pub info: String,
+    /// 名前の横に出す小さな印（シミュレーションの候補番号など）。
+    pub badge: Option<String>,
     /// 注意書き（定義の問題、定義からの逸脱など）。
     pub notes: Vec<String>,
 }
@@ -95,6 +97,7 @@ impl Node {
             defined: false,
             visits: Vec::new(),
             info: String::new(),
+            badge: None,
             notes: Vec::new(),
         }
     }
@@ -395,7 +398,7 @@ pub fn from_skill(skill: &SkillDef, defs: &Defs) -> Graph {
         let mut n = Node::new(&skill.name, &skill.name, Role::Other("スキル".into()));
         n.does = skill.description.clone();
         n.defined = true;
-        n.notes.push("cockpit.steps がないため、手順は表示できません".into());
+        n.info = "cockpit.steps を書くと手順を表示できます".into();
         g.add(n);
         return g;
     };
@@ -437,6 +440,29 @@ pub fn agent_catalog(defs: &Defs) -> Graph {
         g.add(n);
     }
     g
+}
+
+/// SIM に並べるグラフ：手順のあるスキル、手順のないスキル、エージェント一覧の順。
+/// `home` があれば、パスの先頭をホームにして短く見せる。
+pub fn definitions(defs: &Defs, home: Option<&std::path::Path>) -> Vec<Graph> {
+    let mut playbooks: Vec<Graph> = Vec::new();
+    let mut plain: Vec<Graph> = Vec::new();
+    for s in &defs.skills {
+        let mut g = from_skill(s, defs);
+        if let Some(rest) = home.and_then(|h| s.path.strip_prefix(h).ok()) {
+            g.subtitle = format!("~/{}", rest.display());
+        }
+        if s.steps.is_some() {
+            playbooks.push(g)
+        } else {
+            plain.push(g)
+        }
+    }
+    playbooks.extend(plain);
+    if !defs.agents.is_empty() {
+        playbooks.push(agent_catalog(defs));
+    }
+    playbooks
 }
 
 #[cfg(test)]
@@ -578,6 +604,33 @@ mod tests {
         assert_eq!(shape(&layout(&g)), [vec!["0"], vec!["[1, 2]"]]);
         assert_eq!(g.state(), State::Idle);
         assert_eq!(g.warnings, ["注意"]);
+    }
+
+    #[test]
+    fn orders_definition_lanes() {
+        let mut d = defs();
+        d.skills = vec![
+            SkillDef {
+                name: "plain".into(),
+                description: String::new(),
+                path: PathBuf::from("/home/me/.claude/skills/plain/SKILL.md"),
+                steps: None,
+                warnings: vec![],
+            },
+            SkillDef {
+                name: "flow".into(),
+                description: String::new(),
+                path: PathBuf::from("/p/.claude/skills/flow/SKILL.md"),
+                steps: Some(vec![step("a", Role::Main, &["done"])]),
+                warnings: vec![],
+            },
+        ];
+        let lanes = definitions(&d, Some(std::path::Path::new("/home/me")));
+        assert_eq!(
+            lanes.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+            ["skill:flow", "skill:plain", "agents"]
+        );
+        assert_eq!(lanes[1].subtitle, "~/.claude/skills/plain/SKILL.md");
     }
 
     #[test]

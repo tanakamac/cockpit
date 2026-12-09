@@ -2,7 +2,7 @@
 
 //! 画面の状態から1枚のフレームを描く純粋関数。端末にも SVG にもこの結果を使う。
 
-use crate::app::{App, Mode};
+use crate::app::{App, Mode, View};
 use crate::defs::Role;
 use crate::frame::{Frame, Rect, Rgb, Style, palette as P, str_width, truncate};
 use crate::graph::{Block, Graph, Node, State, back_edges, layout, loop_count};
@@ -11,7 +11,7 @@ const GAP: usize = 1;
 const COLLAPSED_W: usize = 4;
 const NORMAL_W: usize = 34;
 const ACTIVE_MIN_W: usize = 48;
-const BOTTOM_H: usize = 5;
+const BOTTOM_H: usize = 6;
 const NODE_MIN_W: usize = 18;
 /// ノードの箱の高さ（枠を含む）。
 const NODE_H: usize = 7;
@@ -19,35 +19,49 @@ const NODE_H: usize = 7;
 const MORE_W: usize = 4;
 
 pub fn render(app: &App, now_ms: u64, width: usize, height: usize) -> Frame {
+    let cx = Ctx {
+        view: app.view,
+        now: now_ms,
+    };
+    let graphs = app.shown();
     let mut f = Frame::new(width, height);
     if width < 20 || height < 10 {
         f.text(0, 0, width, "画面が小さすぎます", Style::fg(P::MUTED));
         return f;
     }
-    header(&mut f, app);
+    header(&mut f, app, &graphs);
     let main = Rect {
         x: 1,
         y: 2,
         w: width - 2,
         h: height - 3 - BOTTOM_H,
     };
-    if app.graphs.is_empty() {
-        empty(&mut f, main, &app.socket);
+    if graphs.is_empty() {
+        empty(&mut f, main, app);
     } else {
-        lanes(&mut f, app, main, now_ms);
+        lanes(&mut f, app, &graphs, main, cx);
     }
+    let active = app.active_index().and_then(|i| graphs.get(i));
     bottom(
         &mut f,
         app,
+        active,
         Rect {
             x: 1,
             y: height - BOTTOM_H - 1,
             w: width - 2,
             h: BOTTOM_H,
         },
-        now_ms,
+        cx,
     );
     f
+}
+
+/// 描画の文脈：どちらの表示か、いまの時刻。
+#[derive(Clone, Copy)]
+struct Ctx {
+    view: View,
+    now: u64,
 }
 
 fn state_style(s: State) -> (&'static str, Style) {
@@ -59,12 +73,15 @@ fn state_style(s: State) -> (&'static str, Style) {
     }
 }
 
-fn state_text(s: State) -> &'static str {
-    match s {
-        State::Idle => "未実行",
-        State::Running => "実行中",
-        State::Done => "完了",
-        State::Failed => "NG",
+fn state_text(view: View, s: State) -> &'static str {
+    match (view, s) {
+        (View::Live, State::Idle) => "未実行",
+        (View::Live, State::Running) => "実行中",
+        (View::Live, State::Done) => "完了",
+        (View::Sim, State::Idle) => "未到達",
+        (View::Sim, State::Running) => "現在地",
+        (View::Sim, State::Done) => "通過",
+        (_, State::Failed) => "NG",
     }
 }
 
@@ -104,22 +121,38 @@ pub fn model_badge(model: &str) -> (String, Rgb) {
     (truncate(model, 12), P::MUTED)
 }
 
-fn header(f: &mut Frame, app: &App) {
-    let running = app
-        .graphs
-        .iter()
-        .filter(|g| !g.ended && g.state() == State::Running)
-        .count();
+fn header(f: &mut Frame, app: &App, graphs: &[Graph]) {
     let mut x = 1;
     x += f.text(x, 0, 10, "cockpit", Style::fg(P::TEXT).bold());
-    x += 2;
-    f.text(
-        x,
-        0,
-        60,
-        &format!("セッション {} · 実行中 {}", app.graphs.len(), running),
-        Style::fg(P::MUTED),
-    );
+    x += 1;
+    let (badge, color) = match app.view {
+        View::Live => (" LIVE ", P::RUN),
+        View::Sim => (" SIM ", P::SELECT),
+    };
+    let bw = str_width(badge);
+    f.fill(Rect { x, y: 0, w: bw, h: 1 }, Style::fg(P::BG).on(color));
+    x += f.text(x, 0, bw, badge, Style::fg(P::BG).bold()) + 1;
+    let summary = match app.view {
+        View::Live => {
+            let running = graphs
+                .iter()
+                .filter(|g| !g.ended && g.state() == State::Running)
+                .count();
+            format!("セッション {} · 実行中 {} · Tab で SIM へ", graphs.len(), running)
+        }
+        View::Sim => {
+            let playbooks = graphs
+                .iter()
+                .filter(|g| g.id.starts_with("skill:") && !g.edges.is_empty())
+                .count();
+            format!(
+                "定義 {} · 手順のあるスキル {} · Tab で LIVE へ",
+                graphs.len(),
+                playbooks
+            )
+        }
+    };
+    f.text(x, 0, 70, &summary, Style::fg(P::MUTED));
     let mut x = f.width.saturating_sub(43);
     for (name, color) in [
         ("Opus", P::OPUS),
@@ -132,15 +165,23 @@ fn header(f: &mut Frame, app: &App) {
     }
 }
 
-fn empty(f: &mut Frame, r: Rect, socket: &str) {
-    let lines = [
-        "まだセッションがありません。".to_owned(),
-        String::new(),
-        "cockpit-bridge を入れて Claude Code を起動すると、ここに並びます：".to_owned(),
-        "  claude --plugin-dir <cockpit>/mod/cockpit-bridge".to_owned(),
-        String::new(),
-        format!("待ち受け中のソケット: {socket}"),
-    ];
+fn empty(f: &mut Frame, r: Rect, app: &App) {
+    let lines = match app.view {
+        View::Live => vec![
+            "まだセッションがありません。".to_owned(),
+            String::new(),
+            "cockpit-bridge を入れて Claude Code を起動すると、ここに並びます：".to_owned(),
+            "  claude --plugin-dir <cockpit>/mod/cockpit-bridge".to_owned(),
+            String::new(),
+            format!("待ち受け中のソケット: {}", app.socket),
+        ],
+        View::Sim => vec![
+            "定義が見つかりません。".to_owned(),
+            String::new(),
+            ".claude/skills/<名前>/SKILL.md と .claude/agents/*.md を読みます".to_owned(),
+            "（作業フォルダの .claude と ~/.claude）".to_owned(),
+        ],
+    };
     let top = r.y + r.h.saturating_sub(lines.len()) / 2;
     for (i, line) in lines.iter().enumerate() {
         let w = str_width(line);
@@ -187,12 +228,12 @@ pub fn lane_widths(n: usize, active: usize, collapsed: &[bool], total: usize) ->
     }
 }
 
-fn lanes(f: &mut Frame, app: &App, r: Rect, now_ms: u64) {
+fn lanes(f: &mut Frame, app: &App, graphs: &[Graph], r: Rect, cx: Ctx) {
     let active = app.active_index().unwrap_or(0);
-    let collapsed: Vec<bool> = app.graphs.iter().map(|g| app.collapsed.contains(&g.id)).collect();
-    let widths = lane_widths(app.graphs.len(), active, &collapsed, r.w);
+    let collapsed: Vec<bool> = graphs.iter().map(|g| app.lanes().collapsed.contains(&g.id)).collect();
+    let widths = lane_widths(graphs.len(), active, &collapsed, r.w);
     let mut x = r.x;
-    for (i, (g, w)) in app.graphs.iter().zip(widths).enumerate() {
+    for (i, (g, w)) in graphs.iter().zip(widths).enumerate() {
         let lane = Rect {
             x,
             y: r.y,
@@ -203,7 +244,7 @@ fn lanes(f: &mut Frame, app: &App, r: Rect, now_ms: u64) {
             collapsed_lane(f, g, lane);
         } else {
             let selected = (i == active).then(|| app.selected_node(g));
-            open_lane(f, g, lane, i == active, selected, now_ms);
+            open_lane(f, g, lane, i == active, selected, cx);
         }
         x += w + GAP;
         if x >= r.x + r.w {
@@ -222,7 +263,7 @@ fn collapsed_lane(f: &mut Frame, g: &Graph, r: Rect) {
     }
 }
 
-fn open_lane(f: &mut Frame, g: &Graph, r: Rect, active: bool, selected: Option<usize>, now_ms: u64) {
+fn open_lane(f: &mut Frame, g: &Graph, r: Rect, active: bool, selected: Option<usize>, cx: Ctx) {
     f.border(
         r,
         if active {
@@ -233,11 +274,15 @@ fn open_lane(f: &mut Frame, g: &Graph, r: Rect, active: bool, selected: Option<u
     );
     let inner = r.inner();
     let (sym, st) = state_style(g.state());
-    let state = if g.ended { "終了" } else { state_text(g.state()) };
+    let state = if g.ended {
+        "終了"
+    } else {
+        state_text(cx.view, g.state())
+    };
     let mut x = inner.x + 1;
     x += f.text(x, inner.y, 2, sym, st) + 1;
     let elapsed = if g.started_ms > 0 {
-        clock(now_ms.saturating_sub(g.started_ms))
+        clock(cx.now.saturating_sub(g.started_ms))
     } else {
         String::new()
     };
@@ -281,7 +326,7 @@ fn open_lane(f: &mut Frame, g: &Graph, r: Rect, active: bool, selected: Option<u
         w: inner.w - 2,
         h: inner.h.saturating_sub(3),
     };
-    graph(f, g, area, selected, now_ms);
+    graph(f, g, area, selected, cx);
 }
 
 fn block_height(b: &Block) -> usize {
@@ -299,7 +344,7 @@ fn block_running(g: &Graph, b: &Block) -> bool {
     }
 }
 
-fn graph(f: &mut Frame, g: &Graph, r: Rect, selected: Option<usize>, now_ms: u64) {
+fn graph(f: &mut Frame, g: &Graph, r: Rect, selected: Option<usize>, cx: Ctx) {
     let rows = layout(g);
     if rows.is_empty() {
         return;
@@ -367,8 +412,8 @@ fn graph(f: &mut Frame, g: &Graph, r: Rect, selected: Option<usize>, now_ms: u64
                 h: block_height(b),
             };
             match b {
-                Block::One(i) => node(f, &g.nodes[*i], rect, selected == Some(*i), now_ms),
-                Block::Loop(m) => loop_block(f, g, m, rect, selected, now_ms),
+                Block::One(i) => node(f, &g.nodes[*i], rect, selected == Some(*i), cx),
+                Block::Loop(m) => loop_block(f, g, m, rect, selected, cx),
             }
         }
         if shown < row.len() {
@@ -382,9 +427,9 @@ fn graph(f: &mut Frame, g: &Graph, r: Rect, selected: Option<usize>, now_ms: u64
             );
         }
         y += h;
-        // 次の段へのつなぎ線。次の段が動いていれば色を付けて点滅させる。
+        // 次の段へのつなぎ線（線のないグラフでは引かない）。次の段が動いていれば色を付けて点滅させる。
         if let Some(next) = rows.get(ri + 1) {
-            if y < r.y + r.h {
+            if y < r.y + r.h && !g.edges.is_empty() {
                 let live = next.iter().any(|b| block_running(g, b));
                 let st = if live {
                     Style::fg(P::RUN).pulse()
@@ -415,17 +460,17 @@ fn history(f: &mut Frame, x: usize, y: usize, w: usize, n: &Node) -> usize {
     {
         start += 1;
     }
-    let mut cx = x;
+    let mut col = x;
     if start > 0 {
-        cx += f.text(cx, y, 2, "… ", Style::fg(P::MUTED));
+        col += f.text(col, y, 2, "… ", Style::fg(P::MUTED));
     }
     for (s, st) in &chips[start..] {
-        cx += f.text(cx, y, (x + w).saturating_sub(cx), s, *st);
+        col += f.text(col, y, (x + w).saturating_sub(col), s, *st);
     }
-    cx - x
+    col - x
 }
 
-fn loop_block(f: &mut Frame, g: &Graph, members: &[usize], r: Rect, selected: Option<usize>, now_ms: u64) {
+fn loop_block(f: &mut Frame, g: &Graph, members: &[usize], r: Rect, selected: Option<usize>, cx: Ctx) {
     let running = members.iter().any(|&i| g.nodes[i].state() == State::Running);
     let frame_style = if running {
         Style::fg(P::RUN)
@@ -465,7 +510,7 @@ fn loop_block(f: &mut Frame, g: &Graph, members: &[usize], r: Rect, selected: Op
                 h: NODE_H,
             },
             selected == Some(m),
-            now_ms,
+            cx,
         );
         y += NODE_H;
         if k + 1 < members.len() {
@@ -491,15 +536,21 @@ fn loop_block(f: &mut Frame, g: &Graph, members: &[usize], r: Rect, selected: Op
     f.text(r.x + 2, y, inner_w, &truncate(&line, inner_w), frame_style);
 }
 
-fn node(f: &mut Frame, n: &Node, r: Rect, selected: bool, now_ms: u64) {
+fn node(f: &mut Frame, n: &Node, r: Rect, selected: bool, cx: Ctx) {
     let state = n.state();
+    // LIVE では、まだ動いていない定義上の手順を灰色にする。
+    let dim = cx.view == View::Live && state == State::Idle && n.defined;
+    let text = |c: Rgb| Style::fg(if dim { P::DIM } else { c });
     let border = if selected {
         Style::fg(P::SELECT).bold()
+    } else if n.badge.is_some() {
+        Style::fg(P::SELECT)
     } else {
         match state {
             State::Running => Style::fg(P::RUN).pulse(),
             State::Failed => Style::fg(P::NG),
-            State::Done | State::Idle => Style::fg(P::BORDER),
+            State::Done if cx.view == View::Sim => Style::fg(P::OK),
+            State::Done | State::Idle => text(P::BORDER),
         }
     };
     f.border(r, border);
@@ -507,53 +558,46 @@ fn node(f: &mut Frame, n: &Node, r: Rect, selected: bool, now_ms: u64) {
     let w = r.w.saturating_sub(4);
     let y = r.y + 1;
 
-    // 1行目：名前（注意があれば ⚠）とモデル
+    // 1行目：（候補番号）名前（注意があれば ⚠）とモデル
     let (model, mcolor) = n.model.as_deref().map(model_badge).unwrap_or((String::new(), P::MUTED));
     let mw = if !model.is_empty() && str_width(&model) + 1 + 6 <= w {
         str_width(&model)
     } else {
         0
     };
-    let mut name_x = x;
     let name_w = if mw > 0 { w - mw - 1 } else { w };
-    if !n.notes.is_empty() {
-        name_x += f.text(x, y, 2, "⚠ ", Style::fg(P::NG));
+    let mut col = x;
+    if let Some(b) = &n.badge {
+        col += f.text(col, y, name_w, &format!("{b} "), Style::fg(P::SELECT).bold());
     }
-    let title_w = name_w.saturating_sub(name_x - x);
-    f.text(
-        name_x,
-        y,
-        title_w,
-        &truncate(&n.title, title_w),
-        Style::fg(P::TEXT).bold(),
-    );
+    if !n.notes.is_empty() {
+        col += f.text(col, y, 2, "⚠ ", Style::fg(P::NG));
+    }
+    let title_w = name_w.saturating_sub(col - x);
+    f.text(col, y, title_w, &truncate(&n.title, title_w), text(P::TEXT).bold());
     if mw > 0 {
-        f.text(x + w - mw, y, mw, &model, Style::fg(mcolor));
+        f.text(x + w - mw, y, mw, &model, text(mcolor));
     }
     // 2行目：役割
-    f.text(
-        x,
-        y + 1,
-        w,
-        &truncate(&n.role.label(), w),
-        Style::fg(role_color(&n.role)),
-    );
+    f.text(x, y + 1, w, &truncate(&n.role.label(), w), text(role_color(&n.role)));
     // 3行目：やること
     let does = if n.does.is_empty() { "—" } else { &n.does };
-    f.text(x, y + 2, w, &truncate(does, w), Style::fg(P::MUTED));
-    // 4行目：状態と経過時間、周回数
+    f.text(x, y + 2, w, &truncate(does, w), text(P::MUTED));
+    // 4行目：状態（LIVE は経過時間も）と周回数
     let (sym, st) = state_style(state);
+    let label = state_text(cx.view, state);
     let line = match n.current() {
-        None => format!("{sym} {}", state_text(state)),
-        Some(_) if n.is_main() && state == State::Done => format!("{sym} 待機中"),
-        Some(v) => format!(
-            "{sym} {} {}",
-            state_text(state),
-            clock(v.ended_ms.unwrap_or(now_ms).saturating_sub(v.started_ms))
-        ),
+        Some(_) if n.is_main() && state == State::Done && cx.view == View::Live => format!("{sym} 待機中"),
+        Some(v) if cx.view == View::Live => {
+            format!(
+                "{sym} {label} {}",
+                clock(v.ended_ms.unwrap_or(cx.now).saturating_sub(v.started_ms))
+            )
+        }
+        _ => format!("{sym} {label}"),
     };
-    let st = if n.is_main() && state == State::Done {
-        Style::fg(P::MUTED)
+    let st = if (n.is_main() && state == State::Done && cx.view == View::Live) || dim {
+        text(P::MUTED)
     } else {
         st
     };
@@ -580,9 +624,9 @@ fn node(f: &mut Frame, n: &Node, r: Rect, selected: bool, now_ms: u64) {
             used += cw;
             chips.push((chip, st));
         }
-        let mut cx = x;
+        let mut col = x;
         for (chip, st) in chips.iter().rev() {
-            cx += f.text(cx, y + 4, (x + w).saturating_sub(cx), chip, *st);
+            col += f.text(col, y + 4, (x + w).saturating_sub(col), chip, *st);
         }
     } else if !n.next.is_empty() {
         let next: Vec<&str> = n
@@ -595,11 +639,11 @@ fn node(f: &mut Frame, n: &Node, r: Rect, selected: bool, now_ms: u64) {
             y + 4,
             w,
             &truncate(&format!("次 → {}", next.join(", ")), w),
-            Style::fg(P::MUTED),
+            text(P::MUTED),
         );
     } else if !n.info.is_empty() {
-        f.text(x, y + 4, w, &truncate(&n.info, w), Style::fg(P::MUTED));
-    } else if n.current().is_some() {
+        f.text(x, y + 4, w, &truncate(&n.info, w), text(P::MUTED));
+    } else if n.current().is_some() && cx.view == View::Live {
         f.text(x, y + 4, w, "ツール実行なし", Style::fg(P::DIM));
     }
 }
@@ -614,80 +658,159 @@ fn role_color(role: &Role) -> Rgb {
     }
 }
 
-fn bottom(f: &mut Frame, app: &App, r: Rect, now_ms: u64) {
+/// 下の詳細欄。1行目：選択ノードの要約、2行目：やること／注意、3行目：状況、4行目：入力欄か操作の説明。
+fn bottom(f: &mut Frame, app: &App, g: Option<&Graph>, r: Rect, cx: Ctx) {
     let typing = matches!(app.mode, Mode::Input(_));
     f.border(r, Style::fg(if typing { P::SELECT } else { P::BORDER }));
     let x = r.x + 2;
     let w = r.w.saturating_sub(4);
-    let Some(g) = app.active_graph() else {
-        f.text(x, r.y + 1, w, "q 終了", Style::fg(P::MUTED));
+    let (l1, l2, l3, l4) = (r.y + 1, r.y + 2, r.y + 3, r.y + 4);
+    let keys = match cx.view {
+        View::Live => "Enter このセッションに送る · ←→ セッション · ↑↓ ノード · c 他を縮小 · Tab SIM · q 終了",
+        View::Sim => "Enter/1-9 進む · ⌫ 戻る · r 最初から · ←→ スキル · ↑↓ 手順 · c 他を縮小 · Tab LIVE · q 終了",
+    };
+    let Some(g) = g else {
+        let hint = app.notice.clone().unwrap_or_else(|| keys.to_owned());
+        f.text(x, l4, w, &truncate(&hint, w), Style::fg(P::MUTED));
         return;
     };
-    // 選択中のノードの詳細
+    // 1行目：選択中のノード
     let n = &g.nodes[app.selected_node(g)];
     let (sym, st) = state_style(n.state());
-    let mut cx = x + f.text(x, r.y + 1, w, "選択中 ", Style::fg(P::MUTED));
-    cx += f.text(cx, r.y + 1, w, &n.title, Style::fg(P::TEXT).bold()) + 1;
+    let mut col = x + f.text(x, l1, w, "選択中 ", Style::fg(P::MUTED));
+    col += f.text(col, l1, w, &n.title, Style::fg(P::TEXT).bold()) + 1;
     if let Some(m) = &n.model {
         let (label, color) = model_badge(m);
-        cx += f.text(cx, r.y + 1, w, &label, Style::fg(color)) + 1;
+        col += f.text(col, l1, w, &label, Style::fg(color)) + 1;
     }
-    cx += f.text(cx, r.y + 1, w, sym, st) + 1;
-    let tools = n.current().map_or(0, |v| v.tools.len());
-    let failed = n
-        .current()
-        .map_or(0, |v| v.tools.iter().filter(|t| t.state == State::Failed).count());
-    let rounds = if n.visits.len() > 1 {
-        format!(" · {} 周目", n.visits.len())
-    } else {
-        String::new()
-    };
-    let elapsed = n
-        .current()
-        .map(|v| clock(v.ended_ms.unwrap_or(now_ms).saturating_sub(v.started_ms)))
-        .unwrap_or_default();
-    let state = if n.is_main() && n.state() == State::Done {
+    col += f.text(col, l1, w, sym, st) + 1;
+    let state = if n.is_main() && n.state() == State::Done && cx.view == View::Live {
         "待機中"
     } else {
-        state_text(n.state())
+        state_text(cx.view, n.state())
     };
-    let detail = if n.current().is_some() {
-        format!("{state}{rounds} · ツール {tools} 回（NG {failed}）· {elapsed}")
-    } else {
-        format!("{state} · {}", n.role.label())
-    };
-    f.text(cx, r.y + 1, (x + w).saturating_sub(cx), &detail, Style::fg(P::MUTED));
-    // 注意書き、周回の履歴、または送った文
-    if n.notes.is_empty() && n.visits.len() > 1 {
-        let used = f.text(x, r.y + 2, w, "周回 ", Style::fg(P::MUTED));
-        history(f, x + used, r.y + 2, w.saturating_sub(used), n);
-    }
-    let (line, style) = if let Some(note) = n.notes.first() {
-        (format!("⚠ {note}"), Style::fg(P::NG))
-    } else {
-        match app.sent.get(&g.id).and_then(|v| v.last()) {
-            Some(t) => (format!("送信済み → {t}"), Style::fg(P::MUTED)),
-            None => (format!("{} への送信はまだありません", g.title), Style::fg(P::MUTED)),
+    let detail = match (cx.view, n.current()) {
+        (View::Live, Some(v)) => {
+            let failed = v.tools.iter().filter(|t| t.state == State::Failed).count();
+            let rounds = if n.visits.len() > 1 {
+                format!(" · {} 周目", n.visits.len())
+            } else {
+                String::new()
+            };
+            let elapsed = clock(v.ended_ms.unwrap_or(cx.now).saturating_sub(v.started_ms));
+            format!(
+                "{state}{rounds} · ツール {} 回（NG {failed}）· {elapsed}",
+                v.tools.len()
+            )
         }
+        _ => format!("{state} · {}", n.role.label()),
     };
-    if !(n.notes.is_empty() && n.visits.len() > 1) {
-        f.text(x, r.y + 2, w, &truncate(&line, w), style);
+    f.text(
+        col,
+        l1,
+        (x + w).saturating_sub(col),
+        &truncate(&detail, (x + w).saturating_sub(col)),
+        Style::fg(P::MUTED),
+    );
+    // 2行目：注意書き、なければやること（補足付き）
+    let (line, style) = match n.notes.first() {
+        Some(note) => (format!("⚠ {note}"), Style::fg(P::NG)),
+        None if !n.info.is_empty() => (
+            format!("{} · {}", if n.does.is_empty() { "—" } else { &n.does }, n.info),
+            Style::fg(P::MUTED),
+        ),
+        None => (
+            if n.does.is_empty() {
+                "—".to_owned()
+            } else {
+                n.does.clone()
+            },
+            Style::fg(P::MUTED),
+        ),
+    };
+    f.text(x, l2, w, &truncate(&line, w), style);
+    // 3行目：LIVE は周回の履歴か送った文、SIM は現在地と次の候補
+    match cx.view {
+        View::Live if n.visits.len() > 1 => {
+            let used = f.text(x, l3, w, "周回 ", Style::fg(P::MUTED));
+            history(f, x + used, l3, w.saturating_sub(used), n);
+        }
+        View::Live => {
+            let line = match app.sent.get(&g.id).and_then(|v| v.last()) {
+                Some(t) => format!("送信済み → {t}"),
+                None => format!("{} への送信はまだありません", g.title),
+            };
+            f.text(x, l3, w, &truncate(&line, w), Style::fg(P::MUTED));
+        }
+        View::Sim => sim_status(f, app, g, x, l3, w),
     }
-    // 入力欄
+    // 4行目：入力欄、または操作の説明
     match &app.mode {
         Mode::Input(buf) => {
-            let mut cx = x + f.text(x, r.y + 3, 2, "› ", Style::fg(P::SELECT).bold());
+            let mut col = x + f.text(x, l4, 2, "› ", Style::fg(P::SELECT).bold());
             let hint = "Enter 送信 · Esc 取消";
             let room = w.saturating_sub(str_width(hint) + 4);
-            cx += f.text(cx, r.y + 3, room, &tail(buf, room), Style::fg(P::TEXT));
-            f.text(cx, r.y + 3, 1, "▏", Style::fg(P::SELECT).pulse());
-            f.text(x + w - str_width(hint), r.y + 3, w, hint, Style::fg(P::MUTED));
+            col += f.text(col, l4, room, &tail(buf, room), Style::fg(P::TEXT));
+            f.text(col, l4, 1, "▏", Style::fg(P::SELECT).pulse());
+            f.text(x + w - str_width(hint), l4, w, hint, Style::fg(P::MUTED));
         }
         Mode::Normal => {
-            let hint = app.notice.clone().unwrap_or_else(|| {
-                "Enter このセッションに送る · ←→ セッション · ↑↓ ノード · c 他を縮小 · q 終了".to_owned()
-            });
-            f.text(x, r.y + 3, w, &truncate(&hint, w), Style::fg(P::MUTED));
+            let hint = app.notice.clone().unwrap_or_else(|| keys.to_owned());
+            f.text(x, l4, w, &truncate(&hint, w), Style::fg(P::MUTED));
+        }
+    }
+}
+
+/// SIM の状況：「現在地 → 次の候補」。
+fn sim_status(f: &mut Frame, app: &App, g: &Graph, x: usize, y: usize, w: usize) {
+    use crate::sim::Target;
+    if g.edges.is_empty() && g.nodes.iter().all(|n| n.next.is_empty()) {
+        let line = if g.warnings.is_empty() {
+            "手順の流れはありません".to_owned()
+        } else {
+            format!("⚠ {}", g.warnings.join(" / "))
+        };
+        f.text(
+            x,
+            y,
+            w,
+            &truncate(&line, w),
+            Style::fg(if g.warnings.is_empty() { P::MUTED } else { P::NG }),
+        );
+        return;
+    }
+    let state = app.sim_state().cloned().unwrap_or_default();
+    let defs = app.active_graph().unwrap_or(g);
+    let mut col = x;
+    let here = match state.current() {
+        _ if state.finished => "完了まで到達".to_owned(),
+        None => "開始前".to_owned(),
+        Some(i) => format!("現在地 {}", defs.nodes[i].title),
+    };
+    col += f.text(col, y, w, &here, Style::fg(P::RUN).bold());
+    let cands = state.candidates(defs);
+    if !cands.is_empty() {
+        col += f.text(col, y, (x + w).saturating_sub(col), "  次: ", Style::fg(P::MUTED));
+        for (k, t) in cands.iter().enumerate() {
+            let name = match t {
+                Target::Step(i) => defs.nodes[*i].title.clone(),
+                Target::Done => "完了".to_owned(),
+            };
+            col += f.text(
+                col,
+                y,
+                (x + w).saturating_sub(col),
+                &format!("[{}] {name}  ", k + 1),
+                Style::fg(P::SELECT),
+            );
+        }
+    }
+    let steps = state.path.len();
+    if steps > 0 {
+        let t = format!("{steps} 手目");
+        let tw = str_width(&t);
+        if col + tw + 1 < x + w {
+            f.text(x + w - tw, y, tw, &t, Style::fg(P::MUTED));
         }
     }
 }
