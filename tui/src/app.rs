@@ -2,7 +2,7 @@
 
 //! 画面の状態とキー操作。入出力を持たない純粋な状態遷移なので、そのままテストできる。
 
-use crate::model::SessionGraph;
+use crate::graph::Graph;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,9 +36,9 @@ pub enum Action {
 
 #[derive(Debug, Default)]
 pub struct App {
-    pub graphs: Vec<SessionGraph>,
+    pub graphs: Vec<Graph>,
     active: Option<String>,
-    /// セッションごとの選択ノード（`SessionGraph::order` の中の位置）。
+    /// セッションごとの選択ノード（`Graph::order` の中の位置）。
     selected: HashMap<String, usize>,
     /// 手で縮めたセッション。
     pub collapsed: HashSet<String>,
@@ -57,7 +57,7 @@ impl App {
         }
     }
 
-    pub fn set_graphs(&mut self, graphs: Vec<SessionGraph>) {
+    pub fn set_graphs(&mut self, graphs: Vec<Graph>) {
         self.graphs = graphs;
         // 選択中のセッションがなければ、最初のものを選ぶ。
         if self.active_index().is_none() {
@@ -70,12 +70,12 @@ impl App {
         self.graphs.iter().position(|g| &g.id == id)
     }
 
-    pub fn active_graph(&self) -> Option<&SessionGraph> {
+    pub fn active_graph(&self) -> Option<&Graph> {
         self.active_index().map(|i| &self.graphs[i])
     }
 
     /// 選択中セッションで選ばれているノード番号。
-    pub fn selected_node(&self, g: &SessionGraph) -> usize {
+    pub fn selected_node(&self, g: &Graph) -> usize {
         let order = g.order();
         let pos = self
             .selected
@@ -171,9 +171,9 @@ mod tests {
     use super::*;
     use crate::event::Event;
     use crate::hub::Stamped;
-    use crate::model::build;
+    use crate::live::build;
 
-    fn graph(id: &str, spawns: &[&str]) -> SessionGraph {
+    fn graph(id: &str, spawns: &[&str]) -> Graph {
         let events: Vec<Stamped> = spawns
             .iter()
             .enumerate()

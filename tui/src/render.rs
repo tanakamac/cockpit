@@ -3,9 +3,9 @@
 //! 画面の状態から1枚のフレームを描く純粋関数。端末にも SVG にもこの結果を使う。
 
 use crate::app::{App, Mode};
+use crate::defs::Role;
 use crate::frame::{Frame, Rect, Rgb, Style, palette as P, str_width, truncate};
-use crate::model::{Node, SessionGraph, Status};
-use std::path::Path;
+use crate::graph::{Block, Graph, Node, State, back_edges, layout, loop_count};
 
 const GAP: usize = 1;
 const COLLAPSED_W: usize = 4;
@@ -13,6 +13,8 @@ const NORMAL_W: usize = 34;
 const ACTIVE_MIN_W: usize = 48;
 const BOTTOM_H: usize = 5;
 const NODE_MIN_W: usize = 18;
+/// ノードの箱の高さ（枠を含む）。
+const NODE_H: usize = 7;
 /// 並べきれないノードの数「+N」の幅。
 const MORE_W: usize = 4;
 
@@ -48,19 +50,21 @@ pub fn render(app: &App, now_ms: u64, width: usize, height: usize) -> Frame {
     f
 }
 
-fn status_style(s: Status) -> (&'static str, Style) {
+fn state_style(s: State) -> (&'static str, Style) {
     match s {
-        Status::Running => ("◐", Style::fg(P::RUN).pulse()),
-        Status::Done => ("✓", Style::fg(P::OK)),
-        Status::Failed => ("✕", Style::fg(P::NG)),
+        State::Idle => ("○", Style::fg(P::DIM)),
+        State::Running => ("◐", Style::fg(P::RUN).pulse()),
+        State::Done => ("✓", Style::fg(P::OK)),
+        State::Failed => ("✕", Style::fg(P::NG)),
     }
 }
 
-fn status_text(s: Status) -> &'static str {
+fn state_text(s: State) -> &'static str {
     match s {
-        Status::Running => "実行中",
-        Status::Done => "完了",
-        Status::Failed => "NG",
+        State::Idle => "未実行",
+        State::Running => "実行中",
+        State::Done => "完了",
+        State::Failed => "NG",
     }
 }
 
@@ -69,17 +73,8 @@ fn clock(ms: u64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn session_title(g: &SessionGraph) -> String {
-    let dir = Path::new(&g.cwd).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if dir.is_empty() {
-        crate::event::short(&g.id).to_owned()
-    } else {
-        dir.to_owned()
-    }
-}
-
 /// モデル名から、表示名と色。
-fn model_badge(model: &str) -> (String, Rgb) {
+pub fn model_badge(model: &str) -> (String, Rgb) {
     let lower = model.to_ascii_lowercase();
     for (key, name, color) in [
         ("opus", "Opus", P::OPUS),
@@ -95,7 +90,7 @@ fn model_badge(model: &str) -> (String, Rgb) {
                 .nth(1)
                 .unwrap_or("")
                 .split(['-', '.'])
-                .filter(|p| p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty())
+                .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
                 .take(2)
                 .collect();
             let label = if version.is_empty() {
@@ -113,7 +108,7 @@ fn header(f: &mut Frame, app: &App) {
     let running = app
         .graphs
         .iter()
-        .filter(|g| !g.ended && g.status() == Status::Running)
+        .filter(|g| !g.ended && g.state() == State::Running)
         .count();
     let mut x = 1;
     x += f.text(x, 0, 10, "cockpit", Style::fg(P::TEXT).bold());
@@ -217,17 +212,17 @@ fn lanes(f: &mut Frame, app: &App, r: Rect, now_ms: u64) {
     }
 }
 
-fn collapsed_lane(f: &mut Frame, g: &SessionGraph, r: Rect) {
+fn collapsed_lane(f: &mut Frame, g: &Graph, r: Rect) {
     f.border(r, Style::fg(P::BORDER));
-    let (sym, st) = status_style(g.status());
+    let (sym, st) = state_style(g.state());
     f.text(r.x + 1, r.y + 1, 2, sym, st);
     // 縦書き：1行に1文字。
-    for (y, c) in (r.y + 3..r.y + r.h - 1).zip(session_title(g).chars()) {
+    for (y, c) in (r.y + 3..r.y + r.h - 1).zip(g.title.chars()) {
         f.text(r.x + 1, y, 2, &c.to_string(), Style::fg(P::TEXT));
     }
 }
 
-fn open_lane(f: &mut Frame, g: &SessionGraph, r: Rect, active: bool, selected: Option<usize>, now_ms: u64) {
+fn open_lane(f: &mut Frame, g: &Graph, r: Rect, active: bool, selected: Option<usize>, now_ms: u64) {
     f.border(
         r,
         if active {
@@ -237,21 +232,21 @@ fn open_lane(f: &mut Frame, g: &SessionGraph, r: Rect, active: bool, selected: O
         },
     );
     let inner = r.inner();
-    let (sym, st) = status_style(g.status());
-    let state = if g.ended {
-        "終了".to_owned()
-    } else {
-        status_text(g.status()).to_owned()
-    };
+    let (sym, st) = state_style(g.state());
+    let state = if g.ended { "終了" } else { state_text(g.state()) };
     let mut x = inner.x + 1;
     x += f.text(x, inner.y, 2, sym, st) + 1;
-    let elapsed = clock(now_ms.saturating_sub(g.started_ms));
+    let elapsed = if g.started_ms > 0 {
+        clock(now_ms.saturating_sub(g.started_ms))
+    } else {
+        String::new()
+    };
     let title_w = inner.w.saturating_sub(4 + str_width(&elapsed));
     f.text(
         x,
         inner.y,
         title_w,
-        &truncate(&session_title(g), title_w),
+        &truncate(&g.title, title_w),
         Style::fg(P::TEXT).bold(),
     );
     f.text(
@@ -261,12 +256,21 @@ fn open_lane(f: &mut Frame, g: &SessionGraph, r: Rect, active: bool, selected: O
         &elapsed,
         Style::fg(P::MUTED),
     );
+    let mut sub = format!("{} · {state}", g.subtitle);
+    if !g.warnings.is_empty() {
+        sub = format!("⚠ {} · {sub}", g.warnings.len());
+    }
+    let sub_style = if g.warnings.is_empty() {
+        Style::fg(P::MUTED)
+    } else {
+        Style::fg(P::NG)
+    };
     f.text(
         inner.x + 1,
         inner.y + 1,
         inner.w - 2,
-        &format!("{} · {state}", crate::event::short(&g.id)),
-        Style::fg(P::MUTED),
+        &truncate(&sub, inner.w - 2),
+        sub_style,
     );
     for xx in inner.x..inner.x + inner.w {
         f.text(xx, inner.y + 2, 1, "─", Style::fg(P::BORDER));
@@ -280,20 +284,38 @@ fn open_lane(f: &mut Frame, g: &SessionGraph, r: Rect, active: bool, selected: O
     graph(f, g, area, selected, now_ms);
 }
 
-fn node_height(n: &Node) -> usize {
-    if n.rounds.len() > 1 { 7 } else { 6 }
+fn block_height(b: &Block) -> usize {
+    match b {
+        Block::One(_) => NODE_H,
+        // 上下の枠、戻り線の行、メンバーの箱とその間のつなぎ線。
+        Block::Loop(m) => 3 + m.len() * NODE_H + m.len().saturating_sub(1),
+    }
 }
 
-fn graph(f: &mut Frame, g: &SessionGraph, r: Rect, selected: Option<usize>, now_ms: u64) {
-    let heights: Vec<usize> = g
-        .rows
+fn block_running(g: &Graph, b: &Block) -> bool {
+    match b {
+        Block::One(i) => g.nodes[*i].state() == State::Running,
+        Block::Loop(m) => m.iter().any(|&i| g.nodes[i].state() == State::Running),
+    }
+}
+
+fn graph(f: &mut Frame, g: &Graph, r: Rect, selected: Option<usize>, now_ms: u64) {
+    let rows = layout(g);
+    if rows.is_empty() {
+        return;
+    }
+    let heights: Vec<usize> = rows
         .iter()
-        .map(|row| row.iter().map(|&i| node_height(&g.nodes[i])).max().unwrap_or(6))
+        .map(|row| row.iter().map(block_height).max().unwrap_or(NODE_H))
         .collect();
     // 選択中のノード（なければ最後の段）が見えるように、上から何段とばすか決める。
+    let contains = |b: &Block, s: usize| match b {
+        Block::One(i) => *i == s,
+        Block::Loop(m) => m.contains(&s),
+    };
     let focus_row = selected
-        .and_then(|s| g.rows.iter().position(|row| row.contains(&s)))
-        .unwrap_or(g.rows.len() - 1);
+        .and_then(|s| rows.iter().position(|row| row.iter().any(|b| contains(b, s))))
+        .unwrap_or(rows.len() - 1);
     let mut first = 0;
     while first < focus_row && heights[first..=focus_row].iter().sum::<usize>() + (focus_row - first) > r.h {
         first += 1;
@@ -303,14 +325,14 @@ fn graph(f: &mut Frame, g: &SessionGraph, r: Rect, selected: Option<usize>, now_
         f.text(r.x, y, r.w, &format!("↑ ほか {first} 段"), Style::fg(P::MUTED));
         y += 1;
     }
-    for (ri, row) in g.rows.iter().enumerate().skip(first) {
+    for (ri, row) in rows.iter().enumerate().skip(first) {
         let h = heights[ri];
         if y + h > r.y + r.h {
             f.text(
                 r.x,
                 (r.y + r.h).saturating_sub(1),
                 r.w,
-                &format!("↓ ほか {} 段", g.rows.len() - ri),
+                &format!("↓ ほか {} 段", rows.len() - ri),
                 Style::fg(P::MUTED),
             );
             break;
@@ -337,20 +359,22 @@ fn graph(f: &mut Frame, g: &SessionGraph, r: Rect, selected: Option<usize>, now_
                 Style::fg(P::MUTED),
             );
         }
-        for (k, &ni) in row.iter().take(shown).enumerate() {
-            let bx = r.x + k * (bw + GAP);
-            node(
-                f,
-                &g.nodes[ni],
-                Rect { x: bx, y, w: bw, h },
-                selected == Some(ni),
-                now_ms,
-            );
+        for (k, b) in row.iter().take(shown).enumerate() {
+            let rect = Rect {
+                x: r.x + k * (bw + GAP),
+                y,
+                w: bw,
+                h: block_height(b),
+            };
+            match b {
+                Block::One(i) => node(f, &g.nodes[*i], rect, selected == Some(*i), now_ms),
+                Block::Loop(m) => loop_block(f, g, m, rect, selected, now_ms),
+            }
         }
         if shown < row.len() {
             let bx = r.x + shown * (bw + GAP);
             f.text(
-                bx,
+                bx + 1,
                 y + h / 2,
                 MORE_W,
                 &format!("+{}", row.len() - shown),
@@ -359,9 +383,9 @@ fn graph(f: &mut Frame, g: &SessionGraph, r: Rect, selected: Option<usize>, now_
         }
         y += h;
         // 次の段へのつなぎ線。次の段が動いていれば色を付けて点滅させる。
-        if let Some(next) = g.rows.get(ri + 1) {
+        if let Some(next) = rows.get(ri + 1) {
             if y < r.y + r.h {
-                let live = next.iter().any(|&i| g.nodes[i].status() == Status::Running);
+                let live = next.iter().any(|b| block_running(g, b));
                 let st = if live {
                     Style::fg(P::RUN).pulse()
                 } else {
@@ -374,123 +398,219 @@ fn graph(f: &mut Frame, g: &SessionGraph, r: Rect, selected: Option<usize>, now_
     }
 }
 
+/// 周回の履歴のチップ（R1✕ R2✓ …）。入りきらなければ古いものを省く。
+fn history(f: &mut Frame, x: usize, y: usize, w: usize, n: &Node) -> usize {
+    let chips: Vec<(String, Style)> = n
+        .visits
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let (sym, st) = state_style(v.state);
+            (format!("R{}{sym} ", i + 1), st)
+        })
+        .collect();
+    let mut start = 0;
+    while start < chips.len()
+        && chips[start..].iter().map(|(s, _)| str_width(s)).sum::<usize>() + if start > 0 { 2 } else { 0 } > w
+    {
+        start += 1;
+    }
+    let mut cx = x;
+    if start > 0 {
+        cx += f.text(cx, y, 2, "… ", Style::fg(P::MUTED));
+    }
+    for (s, st) in &chips[start..] {
+        cx += f.text(cx, y, (x + w).saturating_sub(cx), s, *st);
+    }
+    cx - x
+}
+
+fn loop_block(f: &mut Frame, g: &Graph, members: &[usize], r: Rect, selected: Option<usize>, now_ms: u64) {
+    let running = members.iter().any(|&i| g.nodes[i].state() == State::Running);
+    let frame_style = if running {
+        Style::fg(P::RUN)
+    } else {
+        Style::fg(P::MUTED)
+    };
+    f.border(r, frame_style);
+    // 見出しは上の枠線に重ねる：「 ↻ ×4  R1✕ R2✓ … 」
+    let count = loop_count(g, members);
+    let head = if count > 0 {
+        format!(" ↻ ループ ×{count} ")
+    } else {
+        " ↻ ループ ".to_owned()
+    };
+    let mut x = r.x + 2;
+    x += f.text(x, r.y, r.w.saturating_sub(4), &head, frame_style.bold());
+    if count > 1 {
+        let busiest = members
+            .iter()
+            .copied()
+            .max_by_key(|&i| g.nodes[i].visits.len())
+            .expect("non-empty");
+        let room = (r.x + r.w).saturating_sub(x + 3);
+        let used = history(f, x, r.y, room, &g.nodes[busiest]);
+        f.text(x + used, r.y, 1, " ", frame_style);
+    }
+    let inner_w = r.w.saturating_sub(4);
+    let mut y = r.y + 1;
+    for (k, &m) in members.iter().enumerate() {
+        node(
+            f,
+            &g.nodes[m],
+            Rect {
+                x: r.x + 2,
+                y,
+                w: inner_w,
+                h: NODE_H,
+            },
+            selected == Some(m),
+            now_ms,
+        );
+        y += NODE_H;
+        if k + 1 < members.len() {
+            let live = g.nodes[members[k + 1]].state() == State::Running;
+            let st = if live {
+                Style::fg(P::RUN).pulse()
+            } else {
+                Style::fg(P::BORDER)
+            };
+            f.text(r.x + r.w / 2, y, 1, "│", st);
+            y += 1;
+        }
+    }
+    let back: Vec<String> = back_edges(g, members)
+        .iter()
+        .map(|&(a, b)| format!("{} → {}", g.nodes[a].title, g.nodes[b].title))
+        .collect();
+    let line = if back.is_empty() {
+        "↺ 先頭へ戻る".to_owned()
+    } else {
+        format!("↺ 戻る: {}", back.join(", "))
+    };
+    f.text(r.x + 2, y, inner_w, &truncate(&line, inner_w), frame_style);
+}
+
 fn node(f: &mut Frame, n: &Node, r: Rect, selected: bool, now_ms: u64) {
-    let status = n.status();
+    let state = n.state();
     let border = if selected {
         Style::fg(P::SELECT).bold()
     } else {
-        match status {
-            Status::Running => Style::fg(P::RUN).pulse(),
-            Status::Failed => Style::fg(P::NG),
-            Status::Done => Style::fg(P::BORDER),
+        match state {
+            State::Running => Style::fg(P::RUN).pulse(),
+            State::Failed => Style::fg(P::NG),
+            State::Done | State::Idle => Style::fg(P::BORDER),
         }
     };
     f.border(r, border);
     let x = r.x + 2;
     let w = r.w.saturating_sub(4);
-    let mut y = r.y + 1;
+    let y = r.y + 1;
 
-    if n.rounds.len() > 1 {
-        let (_, st) = status_style(status);
-        let head = format!("↻ ×{} ", n.rounds.len());
-        let mut cx = x + f.text(x, y, w, &head, Style { pulse: false, ..st }.bold());
-        let hist: Vec<(String, Style)> = n
-            .rounds
-            .iter()
-            .enumerate()
-            .map(|(i, rd)| {
-                let (sym, st) = status_style(rd.status);
-                (format!("R{}{sym} ", i + 1), st)
-            })
-            .collect();
-        // 入りきらなければ古い周回を省く。
-        let avail = (x + w).saturating_sub(cx);
-        let mut start = 0;
-        while start < hist.len()
-            && hist[start..].iter().map(|(s, _)| str_width(s)).sum::<usize>() + if start > 0 { 2 } else { 0 } > avail
-        {
-            start += 1;
-        }
-        if start > 0 {
-            cx += f.text(cx, y, 2, "… ", Style::fg(P::MUTED));
-        }
-        for (s, st) in &hist[start..] {
-            cx += f.text(cx, y, (x + w).saturating_sub(cx), s, *st);
-        }
-        y += 1;
-    }
-
-    // 1行目：名前とモデル
-    let (model, mcolor) = match n.model.as_deref() {
-        Some(m) => model_badge(m),
-        None if n.is_main() => (String::new(), P::MUTED),
-        None => ("model ?".to_owned(), P::DIM),
-    };
-    let name = if n.is_main() {
-        "main".to_owned()
-    } else {
-        n.label.clone()
-    };
-    // 名前が6列も残らないほど狭ければ、モデル名は下の詳細欄に任せる。
-    let mw = if str_width(&model) + 1 + 6 <= w {
+    // 1行目：名前（注意があれば ⚠）とモデル
+    let (model, mcolor) = n.model.as_deref().map(model_badge).unwrap_or((String::new(), P::MUTED));
+    let mw = if !model.is_empty() && str_width(&model) + 1 + 6 <= w {
         str_width(&model)
     } else {
         0
     };
+    let mut name_x = x;
     let name_w = if mw > 0 { w - mw - 1 } else { w };
-    f.text(x, y, name_w, &truncate(&name, name_w), Style::fg(P::TEXT).bold());
+    if !n.notes.is_empty() {
+        name_x += f.text(x, y, 2, "⚠ ", Style::fg(P::NG));
+    }
+    let title_w = name_w.saturating_sub(name_x - x);
+    f.text(
+        name_x,
+        y,
+        title_w,
+        &truncate(&n.title, title_w),
+        Style::fg(P::TEXT).bold(),
+    );
     if mw > 0 {
         f.text(x + w - mw, y, mw, &model, Style::fg(mcolor));
     }
-    // 2行目：説明
-    let desc = if n.is_main() {
-        "メインセッション（オーケストレーター）".to_owned()
-    } else if n.description.is_empty() {
-        "—".to_owned()
-    } else {
-        n.description.clone()
-    };
-    f.text(x, y + 1, w, &truncate(&desc, w), Style::fg(P::MUTED));
-    // 3行目：状態と経過時間
-    let round = n.current();
-    let elapsed = round.ended_ms.unwrap_or(now_ms).saturating_sub(round.started_ms);
-    let (sym, st) = status_style(status);
-    let line = if n.is_main() && status == Status::Done {
-        format!("{sym} 待機中")
-    } else {
-        format!("{sym} {} {}", status_text(status), clock(elapsed))
-    };
+    // 2行目：役割
     f.text(
         x,
-        y + 2,
+        y + 1,
         w,
-        &line,
-        if n.is_main() && status == Status::Done {
-            Style::fg(P::MUTED)
-        } else {
-            st
-        },
+        &truncate(&n.role.label(), w),
+        Style::fg(role_color(&n.role)),
     );
-    // 4行目：ハーネス（この周回で実行したツール）。新しいものを右に。
-    let mut chips: Vec<(String, Style)> = Vec::new();
-    let mut used = 0;
-    for t in round.tools.iter().rev() {
-        let (sym, st) = status_style(t.status);
-        let chip = format!("{sym}{} ", t.tool);
-        let cw = str_width(&chip);
-        if used + cw > w {
-            break;
-        }
-        used += cw;
-        chips.push((chip, st));
-    }
-    if chips.is_empty() {
-        f.text(x, y + 3, w, "ツール実行なし", Style::fg(P::DIM));
+    // 3行目：やること
+    let does = if n.does.is_empty() { "—" } else { &n.does };
+    f.text(x, y + 2, w, &truncate(does, w), Style::fg(P::MUTED));
+    // 4行目：状態と経過時間、周回数
+    let (sym, st) = state_style(state);
+    let line = match n.current() {
+        None => format!("{sym} {}", state_text(state)),
+        Some(_) if n.is_main() && state == State::Done => format!("{sym} 待機中"),
+        Some(v) => format!(
+            "{sym} {} {}",
+            state_text(state),
+            clock(v.ended_ms.unwrap_or(now_ms).saturating_sub(v.started_ms))
+        ),
+    };
+    let st = if n.is_main() && state == State::Done {
+        Style::fg(P::MUTED)
     } else {
+        st
+    };
+    f.text(x, y + 3, w, &line, st);
+    if n.visits.len() > 1 {
+        let rounds = format!("↻×{}", n.visits.len());
+        let rw = str_width(&rounds);
+        if str_width(&line) + 1 + rw <= w {
+            f.text(x + w - rw, y + 3, rw, &rounds, Style::fg(P::RUN).bold());
+        }
+    }
+    // 5行目：この周回で実行したツール。なければ次の手順か補足。
+    let tools = n.current().map(|v| v.tools.as_slice()).unwrap_or(&[]);
+    if !tools.is_empty() {
+        let mut chips: Vec<(String, Style)> = Vec::new();
+        let mut used = 0;
+        for t in tools.iter().rev() {
+            let (sym, st) = state_style(t.state);
+            let chip = format!("{sym}{} ", t.name);
+            let cw = str_width(&chip);
+            if used + cw > w {
+                break;
+            }
+            used += cw;
+            chips.push((chip, st));
+        }
         let mut cx = x;
         for (chip, st) in chips.iter().rev() {
-            cx += f.text(cx, y + 3, (x + w).saturating_sub(cx), chip, *st);
+            cx += f.text(cx, y + 4, (x + w).saturating_sub(cx), chip, *st);
         }
+    } else if !n.next.is_empty() {
+        let next: Vec<&str> = n
+            .next
+            .iter()
+            .map(|s| if s == crate::defs::DONE { "完了" } else { s.as_str() })
+            .collect();
+        f.text(
+            x,
+            y + 4,
+            w,
+            &truncate(&format!("次 → {}", next.join(", ")), w),
+            Style::fg(P::MUTED),
+        );
+    } else if !n.info.is_empty() {
+        f.text(x, y + 4, w, &truncate(&n.info, w), Style::fg(P::MUTED));
+    } else if n.current().is_some() {
+        f.text(x, y + 4, w, "ツール実行なし", Style::fg(P::DIM));
+    }
+}
+
+fn role_color(role: &Role) -> Rgb {
+    match role {
+        Role::Main => P::OPUS,
+        Role::Agent(_) => P::SONNET,
+        Role::Harness(_) => P::OK,
+        Role::Human => P::FABLE,
+        Role::Other(_) => P::MUTED,
     }
 }
 
@@ -505,54 +625,61 @@ fn bottom(f: &mut Frame, app: &App, r: Rect, now_ms: u64) {
     };
     // 選択中のノードの詳細
     let n = &g.nodes[app.selected_node(g)];
-    let (sym, st) = status_style(n.status());
+    let (sym, st) = state_style(n.state());
     let mut cx = x + f.text(x, r.y + 1, w, "選択中 ", Style::fg(P::MUTED));
-    cx += f.text(
-        cx,
-        r.y + 1,
-        w,
-        if n.is_main() { "main" } else { &n.label },
-        Style::fg(P::TEXT).bold(),
-    ) + 1;
+    cx += f.text(cx, r.y + 1, w, &n.title, Style::fg(P::TEXT).bold()) + 1;
     if let Some(m) = &n.model {
         let (label, color) = model_badge(m);
         cx += f.text(cx, r.y + 1, w, &label, Style::fg(color)) + 1;
     }
     cx += f.text(cx, r.y + 1, w, sym, st) + 1;
-    let tools = n.current().tools.len();
-    let failed = n.current().tools.iter().filter(|t| t.status == Status::Failed).count();
-    let rounds = if n.rounds.len() > 1 {
-        format!(" · {} 周目", n.rounds.len())
+    let tools = n.current().map_or(0, |v| v.tools.len());
+    let failed = n
+        .current()
+        .map_or(0, |v| v.tools.iter().filter(|t| t.state == State::Failed).count());
+    let rounds = if n.visits.len() > 1 {
+        format!(" · {} 周目", n.visits.len())
     } else {
         String::new()
     };
     let elapsed = n
         .current()
-        .ended_ms
-        .unwrap_or(now_ms)
-        .saturating_sub(n.current().started_ms);
-    let state = if n.is_main() && n.status() == Status::Done {
+        .map(|v| clock(v.ended_ms.unwrap_or(now_ms).saturating_sub(v.started_ms)))
+        .unwrap_or_default();
+    let state = if n.is_main() && n.state() == State::Done {
         "待機中"
     } else {
-        status_text(n.status())
+        state_text(n.state())
     };
-    let detail = format!("{state}{rounds} · ツール {tools} 回（NG {failed}）· {}", clock(elapsed));
+    let detail = if n.current().is_some() {
+        format!("{state}{rounds} · ツール {tools} 回（NG {failed}）· {elapsed}")
+    } else {
+        format!("{state} · {}", n.role.label())
+    };
     f.text(cx, r.y + 1, (x + w).saturating_sub(cx), &detail, Style::fg(P::MUTED));
-    // 送った文
-    let last = app.sent.get(&g.id).and_then(|v| v.last());
-    let line = match last {
-        Some(t) => format!("送信済み → {t}"),
-        None => format!("{} への送信はまだありません", session_title(g)),
+    // 注意書き、周回の履歴、または送った文
+    if n.notes.is_empty() && n.visits.len() > 1 {
+        let used = f.text(x, r.y + 2, w, "周回 ", Style::fg(P::MUTED));
+        history(f, x + used, r.y + 2, w.saturating_sub(used), n);
+    }
+    let (line, style) = if let Some(note) = n.notes.first() {
+        (format!("⚠ {note}"), Style::fg(P::NG))
+    } else {
+        match app.sent.get(&g.id).and_then(|v| v.last()) {
+            Some(t) => (format!("送信済み → {t}"), Style::fg(P::MUTED)),
+            None => (format!("{} への送信はまだありません", g.title), Style::fg(P::MUTED)),
+        }
     };
-    f.text(x, r.y + 2, w, &truncate(&line, w), Style::fg(P::MUTED));
+    if !(n.notes.is_empty() && n.visits.len() > 1) {
+        f.text(x, r.y + 2, w, &truncate(&line, w), style);
+    }
     // 入力欄
     match &app.mode {
         Mode::Input(buf) => {
             let mut cx = x + f.text(x, r.y + 3, 2, "› ", Style::fg(P::SELECT).bold());
             let hint = "Enter 送信 · Esc 取消";
             let room = w.saturating_sub(str_width(hint) + 4);
-            let shown = tail(buf, room);
-            cx += f.text(cx, r.y + 3, room, &shown, Style::fg(P::TEXT));
+            cx += f.text(cx, r.y + 3, room, &tail(buf, room), Style::fg(P::TEXT));
             f.text(cx, r.y + 3, 1, "▏", Style::fg(P::SELECT).pulse());
             f.text(x + w - str_width(hint), r.y + 3, w, hint, Style::fg(P::MUTED));
         }
@@ -589,11 +716,8 @@ mod tests {
     #[test]
     fn lane_widths_prioritise_the_active_lane() {
         assert_eq!(lane_widths(1, 0, &[false], 100), [100]);
-        // 入りきる：他は通常幅
         assert_eq!(lane_widths(3, 1, &[false; 3], 140), [34, 70, 34]);
-        // 入りきらない：選択中から遠い順に縮む
         assert_eq!(lane_widths(3, 0, &[false; 3], 100), [60, 34, 4]);
-        // 手で縮めたもの
         assert_eq!(lane_widths(2, 0, &[false, true], 100), [95, 4]);
     }
 
@@ -608,17 +732,27 @@ mod tests {
     #[test]
     fn renders_the_sample_sessions() {
         let (app, now) = fixtures::sample_app();
-        let text = render(&app, now, 140, 44).to_plain();
+        let text = render(&app, now, 140, 50).to_plain();
         for needle in [
             "cockpit",
             "セッション 2",
-            "↻ ×4",
+            "↻×4",
             "R4◐",
             "並列 ×2",
             "選択中",
             "✕Bash",
             "Sonnet 5.5",
+            "サブエージェント",
         ] {
+            assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn renders_a_loop_frame_with_its_return_edge() {
+        let (app, now) = fixtures::sample_loop_app();
+        let text = render(&app, now, 120, 50).to_plain();
+        for needle in ["↻ ループ ×3", "↺ 戻る: review → implement", "implement", "review"] {
             assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
         }
     }
@@ -630,7 +764,7 @@ mod tests {
         for c in "テストを直して".chars() {
             app.handle(Key::Char(c));
         }
-        let text = render(&app, now, 140, 44).to_plain();
+        let text = render(&app, now, 140, 50).to_plain();
         assert!(text.contains("› テストを直して"), "{text}");
 
         let empty = render(&crate::app::App::new("/tmp/c.sock"), 0, 100, 30).to_plain();

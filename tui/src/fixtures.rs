@@ -5,8 +5,9 @@
 
 use crate::app::{App, Key};
 use crate::event::Event;
+use crate::graph::Graph;
 use crate::hub::Stamped;
-use crate::model::{SessionGraph, build};
+use crate::live::build;
 
 struct Script {
     t: u64,
@@ -69,7 +70,7 @@ impl Script {
 }
 
 /// pstack の Feature プレイブックを、実装→検証ループが4周目に入ったところまで進めた例。
-fn feature(t0: u64) -> SessionGraph {
+fn feature(t0: u64) -> Graph {
     let mut s = Script::new(t0);
     s.tool(None, "Read", Some(true)).tool(None, "Grep", Some(true));
     s.spawn("ex", "Explore", "claude-haiku-5-5", "既存の認証まわりを調べる")
@@ -102,7 +103,7 @@ fn feature(t0: u64) -> SessionGraph {
 }
 
 /// 同じ修正を5周くり返して、NG のまま止まったバグ修正の例。
-fn bugfix(t0: u64) -> SessionGraph {
+fn bugfix(t0: u64) -> Graph {
     let mut s = Script::new(t0);
     s.spawn("re", "reproducer", "claude-haiku-5-5", "二重送信を再現")
         .tool(Some("re"), "Bash", Some(true))
@@ -142,4 +143,30 @@ pub fn sample_app_typing() -> (App, u64) {
         app.handle(Key::Char(c));
     }
     (app, now)
+}
+
+/// 実装とレビューを3往復しているセッション（ループ枠の見本）。
+fn review_loop(t0: u64) -> Graph {
+    let mut s = Script::new(t0);
+    for i in 0..3 {
+        let (im, rv) = (format!("im{i}"), format!("rv{i}"));
+        s.spawn(&im, "implement", "claude-sonnet-5-5", "小さな単位で実装する")
+            .tool(Some(&im), "Edit", Some(true))
+            .tool(Some(&im), "Bash", Some(true))
+            .done(Some(&im));
+        s.spawn(&rv, "review", "claude-fable-5-2", "差分を読み、問題があれば差し戻す")
+            .tool(Some(&rv), "Read", Some(true));
+        if i < 2 {
+            s.done(Some(&rv));
+        }
+    }
+    build("5be0c1a9-review", "/Users/me/shop-api", &s.out)
+}
+
+/// ループ枠の見本を選んだ状態。
+pub fn sample_loop_app() -> (App, u64) {
+    let t0 = 1_765_000_000_000;
+    let mut app = App::new("/tmp/cockpit.sock");
+    app.set_graphs(vec![review_loop(t0)]);
+    (app, t0 + 9 * 60_000)
 }
