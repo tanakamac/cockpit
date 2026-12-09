@@ -32,6 +32,14 @@ AIエージェント同士の連携（呼び出し・メッセージ・委譲）
 - 新しいソースファイルの先頭には SPDX ヘッダーを入れる：`// SPDX-License-Identifier: AGPL-3.0-only`
 - 第三者のコードを取り込むときは、AGPL と両立するライセンス（MIT、BSD、Apache-2.0 など）に限り、著作権表示を残す。
 
+## セキュリティ
+
+- **CI/CD にシークレットは絶対に入れない。** `GITHUB_TOKEN` 以外の資格情報を必要とする仕組み（外部 API キーを使うレビュー bot など）は採用しない。
+- ワークフローのアクションはコミット SHA で固定し、`permissions` はジョブごとに最小限。`pull_request_target` は使わない。
+- mod から cockpit へ送るのはメタデータだけ（ツールの入力・出力、メッセージ本文は送らない）。
+- 外から入るデータ（ソケット、定義ファイル）を読むコードには、大きさ・深さの上限と、壊れた入力のテストを必ず付ける。
+- 詳しくは SECURITY.md。
+
 ## 技術スタック
 
 - **cockpit 本体（`tui/`）**：Rust の TUI。外部 crate への依存はゼロを保つ（JSON・HTTP・端末描画は自前の最小実装）。
@@ -51,6 +59,7 @@ AIエージェント同士の連携（呼び出し・メッセージ・委譲）
 - 手元で試す：README の「手元で試す」を参照
 - 画面の見本：`cargo run --manifest-path tui/Cargo.toml -- preview <出力先>` で SVG を書き出す。
   UI を変えた PR では、これを `ui-previews` ブランチの `pr-<番号>/` に置いて PR 本文に貼る（main にはコミットしない）
+- CI（`.github/workflows/ci.yml`）は上のテストと Lint に加え、外部 crate の追加検出と zizmor（ワークフローの検査）を行う
 
 ## 画面の作り
 

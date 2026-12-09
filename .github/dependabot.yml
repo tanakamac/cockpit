@@ -1,0 +1,9 @@
+# SHA で固定したアクションを、Dependabot が週1回の PR で更新する。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
