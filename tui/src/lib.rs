@@ -4,6 +4,7 @@
 
 pub mod ansi;
 pub mod app;
+pub mod defs;
 pub mod event;
 pub mod fixtures;
 pub mod frame;

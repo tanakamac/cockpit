@@ -50,6 +50,39 @@ AIエージェント同士の連携を、グラフとして可視化するダッ
 - 組織のアカウント（Team / Enterprise）では、管理者の設定で mod が読み込まれないことがあります。
 - ソケットの場所を変えるときは、cockpit を `--socket <パス>` で起動し、mod の `socketPath` 設定を同じ値にします。
 
+## スキルにプレイブックを書く
+
+スキル（`.claude/skills/<名前>/SKILL.md`）の frontmatter に `cockpit.steps` を書くと、cockpit はそのスキルを手順のグラフ（プレイブック）として読みます。
+
+```yaml
+---
+name: ship
+description: 実装からレビュー、QA まで
+cockpit:
+  steps:
+    - id: implement
+      by: agent:implementer      # 担当：main / agent:<名前> / harness:<名前> / human
+      does: 小さな単位で実装してコミットする
+      next: [check]
+    - id: check
+      by: harness:test
+      does: テストを通す
+      next: [review, implement]  # 分岐。NG なら実装に戻る
+    - id: review
+      by: agent:reviewer
+      does: 差分を読み、問題があれば差し戻す
+      next: [implement, qa]
+    - id: qa
+      by: agent:qa
+      does: 実際に動かして確かめる
+      next: [done]               # done で終わり
+---
+```
+
+- `by` に名前だけを書いた場合、`.claude/agents/` にその名前のエージェントがいればエージェントとして扱います。
+- エージェント定義（`.claude/agents/*.md`）の `model` は、担当の手順に自動で表示されます。手順ごとに `model:` で上書きもできます。
+- 読み込むのは、作業フォルダの `.claude/` とホームの `~/.claude/`（同じ名前なら作業フォルダが優先）です。
+
 ## 開発
 
 このリポジトリは [Claude Code](https://code.claude.com) での開発を前提にしています。
