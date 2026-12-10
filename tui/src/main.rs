@@ -9,7 +9,7 @@
 
 use cockpit::app::{Action, App};
 use cockpit::hub::{Hub, now_ms};
-use cockpit::model::build;
+use cockpit::live::build;
 use cockpit::server::{OnEnvelope, Server};
 use cockpit::{ansi, fixtures, render, svg, term};
 use std::io::{self, Read, Write};
@@ -50,8 +50,9 @@ fn main() {
 fn preview(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let shots = [
-        ("sessions.svg", fixtures::sample_app(), 140, 44),
-        ("typing.svg", fixtures::sample_app_typing(), 140, 44),
+        ("sessions.svg", fixtures::sample_app(), 140, 50),
+        ("typing.svg", fixtures::sample_app_typing(), 140, 50),
+        ("loop.svg", fixtures::sample_loop_app(), 120, 50),
         ("empty.svg", (App::new("/tmp/cockpit.sock"), 0), 100, 24),
     ];
     for (name, (app, now), w, h) in shots {
