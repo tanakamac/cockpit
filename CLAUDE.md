@@ -62,7 +62,8 @@ AIエージェント同士の連携（呼び出し・メッセージ・委譲）
 - Lint：`cargo clippy --manifest-path tui/Cargo.toml --all-targets -- -D warnings` と `cargo fmt --manifest-path tui/Cargo.toml --check`
 - 手元で試す：README の「手元で試す」を参照
 - 画面の見本：`cargo run --manifest-path tui/Cargo.toml -- preview <出力先>` で SVG を書き出す。
-  UI を変えた PR では、これを `ui-previews` ブランチの `pr-<番号>/` に置いて PR 本文に貼る（main にはコミットしない）
+  UI を変えた PR では、これを `ui-previews` ブランチの `pr-<番号>/` に置いて PR 本文に貼る（main にはコミットしない）。
+  `--claude <フォルダ>` を付けると、そのフォルダの実際の定義を SIM で描く
 - CI（`.github/workflows/ci.yml`）は上のテストと Lint に加え、外部 crate の追加検出と zizmor（ワークフローの検査）を行う
 
 ## 画面の作り

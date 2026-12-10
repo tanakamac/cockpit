@@ -112,6 +112,10 @@ pub fn parse_keys(buf: &[u8]) -> (Vec<Key>, usize) {
                 keys.push(Key::CtrlC);
                 i += 1;
             }
+            b'\t' => {
+                keys.push(Key::Tab);
+                i += 1;
+            }
             b if b < 0x20 => i += 1,
             _ => {
                 let len = match b {
@@ -172,6 +176,7 @@ mod tests {
     fn lone_escape_and_ctrl_c() {
         assert_eq!(parse_keys(b"\x1b").0, [Key::Esc]);
         assert_eq!(parse_keys(b"\x03").0, [Key::CtrlC]);
+        assert_eq!(parse_keys(b"\t").0, [Key::Tab]);
         assert_eq!(parse_keys(b"\x1bx").0, [Key::Esc, Key::Char('x')]);
     }
 }
