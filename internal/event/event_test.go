@@ -4,6 +4,7 @@ package event
 
 import (
 	"math/rand/v2"
+	"strings"
 	"testing"
 )
 
@@ -54,6 +55,17 @@ func TestRejectsIncompleteEnvelopes(t *testing.T) {
 		if _, err := Parse([]byte(src)); err == nil {
 			t.Errorf("accepted %s", src)
 		}
+	}
+}
+
+func TestRejectsDeepNesting(t *testing.T) {
+	deep := `{"session":{"id":"s"},"event":{"kind":"session.end","x":` + strings.Repeat("[", MaxDepth) + strings.Repeat("]", MaxDepth) + `}}`
+	if _, err := Parse([]byte(deep)); err == nil {
+		t.Error("accepted deep JSON")
+	}
+	ok := `{"session":{"id":"s"},"event":{"kind":"session.end","x":"` + strings.Repeat("[", 1000) + `"}}`
+	if _, err := Parse([]byte(ok)); err != nil {
+		t.Errorf("brackets inside strings count: %v", err)
 	}
 }
 

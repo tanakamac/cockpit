@@ -85,8 +85,41 @@ func required(name, v string) error {
 	return nil
 }
 
+// MaxDepth は電文の JSON の入れ子の上限。電文は浅いので、深いものは読まずに断る。
+const MaxDepth = 256
+
+// tooDeep は文字列の外の括弧を数えて、入れ子が MaxDepth を超えるかを見る。
+func tooDeep(data []byte) bool {
+	depth, inString, escaped := 0, false, false
+	for _, b := range data {
+		switch {
+		case inString:
+			switch {
+			case escaped:
+				escaped = false
+			case b == '\\':
+				escaped = true
+			case b == '"':
+				inString = false
+			}
+		case b == '"':
+			inString = true
+		case b == '{' || b == '[':
+			if depth++; depth > MaxDepth {
+				return true
+			}
+		case b == '}' || b == ']':
+			depth--
+		}
+	}
+	return false
+}
+
 // Parse は電文の JSON を読む。
 func Parse(data []byte) (Envelope, error) {
+	if tooDeep(data) {
+		return Envelope{}, fmt.Errorf("入れ子が %d 段を超えています", MaxDepth)
+	}
 	var w wire
 	if err := json.Unmarshal(data, &w); err != nil {
 		return Envelope{}, err

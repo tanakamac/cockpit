@@ -47,7 +47,7 @@ export type On = {
 
 export type Options = { socketPath?: string };
 
-// ---- cockpit との電文（cockpit の tui/src/event.rs と対応） ----
+// ---- cockpit との電文（cockpit の internal/event/event.go と対応） ----
 
 export type BridgeEvent =
   | { kind: "session.start"; interactive: boolean }

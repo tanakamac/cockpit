@@ -15,7 +15,7 @@ cockpit は、手元のマシンで動く Claude Code のセッションを見�
 | 送り込める文 | ソケットに書き込める＝そのユーザー本人と同等とみなす。ほかのユーザーや別マシンからは届かない |
 | mod が送る情報 | イベントの種類、エージェントの種類と名前、ツール名と成否、作業フォルダだけ。ツールの入力・出力やメッセージ本文は送らない |
 | 入力の検査 | HTTP はヘッダー 16 KiB・本文 4 MiB まで。JSON は入れ子 256 段まで。読み取りは 5 秒で打ち切る |
-| 外部依存 | Rust 側は外部 crate ゼロ。mod も依存なし（CI で crate の追加を検出する） |
+| 外部依存 | cockpit は Go の標準ライブラリだけ。mod も依存なし（CI で外部モジュールの追加を検出する） |
 
 ## CI/CD
 
@@ -24,4 +24,4 @@ cockpit は、手元のマシンで動く Claude Code のセッションを見�
 - 権限は既定で無し（`permissions: {}`）にし、ジョブごとに最小限だけ与える。
 - `pull_request_target` は使わない。チェックアウトでは資格情報を残さない（`persist-credentials: false`）。
 - ワークフロー自体の危険な書き方は [zizmor](https://docs.zizmor.sh/) で検査する。
-- コードは CodeQL（Rust、JavaScript/TypeScript、GitHub Actions）でスキャンする。
+- コードは CodeQL（Go、JavaScript/TypeScript、GitHub Actions）でスキャンする。
