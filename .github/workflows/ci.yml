@@ -47,6 +47,34 @@ jobs:
             exit 1
           fi
 
+  go:
+    name: go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Format
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race ./...
+      - name: No external modules
+        # 依存を足すときは相談する方針（CLAUDE.md）。go.mod に require が現れたら落とす。
+        run: |
+          if grep -q '^require' go.mod || [ -e go.sum ]; then
+            echo "外部モジュールが追加されています。CLAUDE.md の方針を確認してください。"
+            exit 1
+          fi
+
   mod:
     name: mod
     runs-on: ubuntu-24.04
