@@ -18,7 +18,7 @@ AIエージェント同士の連携（呼び出し・メッセージ・委譲）
   - 時間ビュー：並行実行のタイムライン／シーケンス図
 - **入力アダプタは差し替え可能**：最初の入力は Claude Code のセッションログ（サブエージェント委譲を含む）。
   他フレームワーク（LangGraph、OpenTelemetry など）はアダプタを追加して取り込む。正規化後のイベント型は1つに保つ。
-- **グラフは1つの形**（`graph.rs`）：実行中のセッションも、スキルの定義（プレイブック）も同じ `Graph` で表す。
+- **グラフは1つの形**（`internal/graph`）：実行中のセッションも、スキルの定義（プレイブック）も同じ `Graph` で表す。
   - ノード：手順または役割。「誰が（role）」「何をするか（does）」「モデル」と、動いた記録（visits）を持つ
   - 線：定義上の次（Planned）、起動（Spawn）、時間の前後（Then）、引き継ぎ（Handoff）、返答（Reply）
   - 配置：返答以外の線で強連結成分を求め、互いに行き来できる集まりをループとして畳み、残りを最長経路で段に並べる
@@ -46,28 +46,31 @@ AIエージェント同士の連携（呼び出し・メッセージ・委譲）
 
 ## 技術スタック
 
-- **cockpit 本体（`tui/`）**：Rust の TUI。外部 crate への依存はゼロを保つ（JSON・HTTP・端末描画は自前の最小実装）。
-  依存を足す必要が出たら、まず相談する。
+- **cockpit 本体（`cmd/cockpit/` と `internal/`）**：Go の TUI。標準ライブラリだけを使い、外部モジュールへの依存はゼロを保つ
+  （YAML・端末描画は自前の最小実装。JSON と HTTP は標準ライブラリ）。依存を足す必要が出たら、まず相談する。
+  - パッケージ：`event`（電文）・`hub`（セッションと受け箱）・`server`（ソケット）・`yaml`・`defs`（定義）・`graph`・`live`・`sim`・
+    `frame`（文字の格子と ANSI / SVG）・`render`・`app`（状態とキー）・`term`（stty）・`fixtures`（見本）
+  - 種類の網羅（イベント・役割・線の種類）はコンパイラが確かめてくれないので、`switch` の取りこぼしはテストで押さえる
 - **cockpit-bridge（`mod/cockpit-bridge/`）**：各 Claude Code セッションに入れる mod（TypeScript、依存なし）。
   セッションのイベントを cockpit に送り、cockpit からのメッセージを `$.prompt.submit` でプロンプトとして送り込む。
 - **通信**：cockpit が開く Unix ソケット（既定 `/tmp/cockpit.sock`、権限 0600）上の HTTP/1.1。
   - `POST /events`：mod → cockpit。本文は `{"session":{"id","cwd"},"event":{"kind",...}}`
   - `GET /inbox?session=<id>&wait=<ms>`：mod が待ち受けるロングポーリング。`{"messages":[...]}` を返す
-  - イベントの種類は `tui/src/event.rs` と `mod/cockpit-bridge/hooks/register.ts` の `BridgeEvent` を必ず同時に変える
+  - イベントの種類は `internal/event/event.go` と `mod/cockpit-bridge/hooks/register.ts` の `BridgeEvent` を必ず同時に変える
 
 ## コマンド
 
-- テスト：`cargo test --manifest-path tui/Cargo.toml` と `node --test mod/tests/bridge.test.ts`
-  （mod のテストの最後は本物の cockpit を起動して通しで確かめるので、先に `cargo build` しておく）
-- Lint：`cargo clippy --manifest-path tui/Cargo.toml --all-targets -- -D warnings` と `cargo fmt --manifest-path tui/Cargo.toml --check`
+- テスト：`go test -race ./...` と `node --test mod/tests/bridge.test.ts`
+  （mod のテストの最後は本物の cockpit を起動して通しで確かめるので、先に `go build -o bin/cockpit ./cmd/cockpit` しておく）
+- Lint：`gofmt -l .`（何も出なければよい）と `go vet ./...`
 - 手元で試す：README の「手元で試す」を参照
-- 画面の見本：`cargo run --manifest-path tui/Cargo.toml -- preview <出力先>` で SVG を書き出す。
+- 画面の見本：`go run ./cmd/cockpit preview <出力先>` で SVG を書き出す。
   UI を変えた PR では、これを `ui-previews` ブランチの `pr-<番号>/` に置いて PR 本文に貼る（main にはコミットしない）。
   `--claude <フォルダ>` を付けると、そのフォルダの実際の定義を SIM で描く
-- CI（`.github/workflows/ci.yml`）は上のテストと Lint に加え、外部 crate の追加検出と zizmor（ワークフローの検査）を行う
+- CI（`.github/workflows/ci.yml`）は上のテストと Lint に加え、外部モジュールの追加検出と zizmor（ワークフローの検査）を行う
 
 ## 画面の作り
 
-- 描画は「状態 → フレーム（文字の格子）」の純粋関数（`render.rs`）。端末（`ansi.rs`）と SVG（`svg.rs`）は同じフレームを変換するだけ。
+- 描画は「状態 → フレーム（文字の格子）」の純粋関数（`internal/render`）。端末（`Frame.ToANSI`）と SVG（`Frame.ToSVG`）は同じフレームを変換するだけ。
 - 端末の制御は `stty` に任せる（raw モードと画面サイズ）。macOS / Linux 前提。
 - `--headless` は画面を使わない行モード（イベントを1行ずつ出力し、標準入力の行を直近のセッションへ送る）。mod の通しテストはこれを使う。

@@ -19,34 +19,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust:
-    name: rust
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
-      - name: Format
-        run: cargo fmt --manifest-path tui/Cargo.toml --check
-      - name: Clippy
-        run: cargo clippy --manifest-path tui/Cargo.toml --all-targets --locked -- -D warnings
-      - name: Test
-        run: cargo test --manifest-path tui/Cargo.toml --locked
-      - name: No external crates
-        # 依存を足すときは相談する方針（CLAUDE.md）。Cargo.lock に cockpit 以外が現れたら落とす。
-        run: |
-          extra=$(grep -c '^name = ' tui/Cargo.lock)
-          if [ "$extra" -ne 1 ]; then
-            echo "外部 crate が追加されています。CLAUDE.md の方針を確認してください。"
-            grep '^name = ' tui/Cargo.lock
-            exit 1
-          fi
-
   go:
     name: go
     runs-on: ubuntu-24.04
@@ -59,7 +31,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          # go.mod の go は「動く最低の版」。CI とリリースはセキュリティ修正の入った最新の安定版で回す。
+          go-version: stable
           cache: false
       - name: Format
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
@@ -88,10 +61,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # go.mod の go は「動く最低の版」。CI とリリースはセキュリティ修正の入った最新の安定版で回す。
+          go-version: stable
+          cache: false
       - name: Build cockpit for the end-to-end test
-        run: cargo build --manifest-path tui/Cargo.toml --locked
+        run: go build -o bin/cockpit ./cmd/cockpit
       - name: Test
         run: node --test mod/tests/bridge.test.ts
 

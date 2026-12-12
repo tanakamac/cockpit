@@ -6,19 +6,19 @@ AIエージェント同士の連携を、グラフとして可視化するダッ
 
 ## しくみ
 
-- **cockpit**（`tui/`）：ターミナルで動く Rust のアプリ。複数のセッションを横に並べ、それぞれの作業を縦のフロー図で描きます。外部 crate に依存しません。
+- **cockpit**（`cmd/cockpit/` と `internal/`）：ターミナルで動く Go のアプリ。複数のセッションを横に並べ、それぞれの作業を縦のフロー図で描きます。Go の標準ライブラリだけで書いていて、外部モジュールに依存しません。
 - **cockpit-bridge**（`mod/cockpit-bridge/`）：Claude Code の mod。セッションで起きたこと（サブエージェントの起動、ツールの実行、ターンの終了）を cockpit に送り、cockpit で打ったメッセージをそのセッションのプロンプトとして送り込みます。
 
 両者は Unix ソケット（既定 `/tmp/cockpit.sock`）でつながります。
 
 ## 手元で試す
 
-必要なもの：Rust、mod が使える Claude Code（v2.1.287 以降）。macOS か Linux。
+必要なもの：Go、mod が使える Claude Code（v2.1.287 以降）。macOS か Linux。
 
 1. cockpit を起動する
 
    ```sh
-   cargo run --manifest-path tui/Cargo.toml
+   go run ./cmd/cockpit
    ```
 
    `cockpit: /tmp/cockpit.sock で待ち受け中` と出れば準備完了です。

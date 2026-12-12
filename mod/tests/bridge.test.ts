@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // cockpit-bridge のテスト。Node 標準の node:test だけで動かす（外部依存なし）。
-// 後半は本物の cockpit（Rust の TUI）を起動し、mod の役を Node の http で演じて通しで確かめる。
+// 後半は本物の cockpit を起動し、mod の役を Node の http で演じて通しで確かめる。
 //
-//   cargo build --manifest-path tui/Cargo.toml && node --test mod/tests/
+//   go build -o bin/cockpit ./cmd/cockpit && node --test mod/tests/
+//
+// 別の場所のバイナリを使うときは COCKPIT_BIN で指定する。CI では、バイナリがなければ飛ばさずに落とす。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -135,7 +137,8 @@ test("受け箱のメッセージはプロンプトとして送り込まれ、�
 // ---- 本物の cockpit との通し ----
 
 const here = dirname(fileURLToPath(import.meta.url));
-const binary = join(here, "..", "..", "tui", "target", "debug", "cockpit");
+const binary = process.env.COCKPIT_BIN || join(here, "..", "..", "bin", "cockpit");
+const missing = !existsSync(binary) && !process.env.CI && "先に go build -o bin/cockpit ./cmd/cockpit してください";
 
 /** Node の http で、Unix ソケット越しに mod の `$.http.fetch` を再現する。 */
 function socketFetch(socketPath: string) {
@@ -157,7 +160,7 @@ function socketFetch(socketPath: string) {
     });
 }
 
-test("本物の cockpit と通しでやり取りできる", { skip: !existsSync(binary) && "先に cargo build してください" }, async () => {
+test("本物の cockpit と通しでやり取りできる", { skip: missing }, async () => {
   const socketPath = join(tmpdir(), `cockpit-e2e-${process.pid}.sock`);
   const tui = spawn(binary, ["--headless", "--socket", socketPath], { stdio: ["pipe", "pipe", "inherit"] });
   let output = "";
