@@ -2,6 +2,11 @@
   "name": "cockpit-bridge",
   "version": "0.1.0",
   "description": "Claude Code のセッションを cockpit（TUI）につなぎ、エージェントの動きを送り、cockpit からのメッセージを受け取る",
+  "author": {
+    "name": "tanakamac"
+  },
+  "homepage": "https://github.com/tanakamac/cockpit",
+  "repository": "https://github.com/tanakamac/cockpit",
   "license": "AGPL-3.0-only",
   "userConfig": {
     "socketPath": {
