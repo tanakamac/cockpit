@@ -1,0 +1,14 @@
+{
+  "name": "cockpit",
+  "description": "cockpit（AI エージェントの連携をグラフで見るダッシュボード）と Claude Code をつなぐプラグイン",
+  "owner": {
+    "name": "tanakamac"
+  },
+  "plugins": [
+    {
+      "name": "cockpit-bridge",
+      "source": "./mod/cockpit-bridge",
+      "description": "Claude Code のセッションを cockpit につなぎ、エージェントの動きを送り、cockpit からのメッセージを受け取る"
+    }
+  ]
+}

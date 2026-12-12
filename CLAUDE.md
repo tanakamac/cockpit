@@ -67,7 +67,11 @@ AIエージェント同士の連携（呼び出し・メッセージ・委譲）
 - 画面の見本：`go run ./cmd/cockpit preview <出力先>` で SVG を書き出す。
   UI を変えた PR では、これを `ui-previews` ブランチの `pr-<番号>/` に置いて PR 本文に貼る（main にはコミットしない）。
   `--claude <フォルダ>` を付けると、そのフォルダの実際の定義を SIM で描く
-- CI（`.github/workflows/ci.yml`）は上のテストと Lint に加え、外部モジュールの追加検出と zizmor（ワークフローの検査）を行う
+- CI（`.github/workflows/ci.yml`）は上のテストと Lint に加え、外部モジュールの追加検出、shellcheck、zizmor（ワークフローの検査）を行う
+- リリース：`mod/cockpit-bridge/.claude-plugin/plugin.json` の `version` を上げてから、同じ版の `v` 付きタグを push する。
+  `.github/workflows/release.yml` が macOS / Linux 向けのバイナリ（`scripts/build-release.sh`）と `SHA256SUMS` を作り、
+  来歴の証明を付けて GitHub Release に置く。タグとプラグインの版が違えば止まる
+- 配布：`install.sh`（Releases から入れる）、`go install`、プラグインは `.claude-plugin/marketplace.json`
 
 ## 画面の作り
 

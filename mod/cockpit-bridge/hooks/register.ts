@@ -82,68 +82,74 @@ function denied(r: unknown): boolean {
   return typeof r === "object" && r !== null && typeof (r as Denied).deny === "string";
 }
 
+// Claude Code は、$ を受け取る関数がファイルの最上位に宣言されていることを求める（入れ子の関数には渡せない）。
+
+async function send($: Dollar, socketPath: string, event: BridgeEvent): Promise<void> {
+  try {
+    const [id, cwd] = await Promise.all([$.session.id(), $.session.cwd()]);
+    await $.http.fetch("http://localhost/events", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: envelope(id, cwd, event),
+      socketPath,
+      timeoutMs: SEND_TIMEOUT_MS,
+    });
+  } catch {
+    // cockpit が起動していないときは黙って捨てる。セッションの邪魔をしない。
+  }
+}
+
+/** cockpit からのメッセージを1回待ち、次の待ちを予約する。 */
+async function poll($: Dollar, socketPath: string): Promise<void> {
+  let delay = 0;
+  try {
+    const id = await $.session.id();
+    const res = await $.http.fetch(inboxUrl(id), { socketPath, timeoutMs: POLL_TIMEOUT_MS });
+    if (res.ok) {
+      for (const text of parseInbox(res.text)) {
+        // 完了を待たずに次の受信へ。セッションが空けば順に1ターンずつ処理される。
+        $.prompt.submit({ text }).catch(() => {});
+      }
+    } else {
+      delay = RETRY_MS;
+    }
+  } catch {
+    delay = RETRY_MS;
+  }
+  $.clock.after(delay, () => void poll($, socketPath));
+}
+
+type Pump = { socketPath: string; running: boolean };
+
+/** cockpit からのメッセージを待ち続ける。1セッションにつき1本だけ。 */
+function startPump($: Dollar, pump: Pump): void {
+  if (pump.running) return;
+  pump.running = true;
+  void poll($, pump.socketPath);
+}
+
 export function register(on: On, options?: Options): void {
   const socketPath = options?.socketPath || DEFAULT_SOCKET;
-  let pumping = false;
-
-  async function send($: Dollar, event: BridgeEvent): Promise<void> {
-    try {
-      const [id, cwd] = await Promise.all([$.session.id(), $.session.cwd()]);
-      await $.http.fetch("http://localhost/events", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: envelope(id, cwd, event),
-        socketPath,
-        timeoutMs: SEND_TIMEOUT_MS,
-      });
-    } catch {
-      // cockpit が起動していないときは黙って捨てる。セッションの邪魔をしない。
-    }
-  }
-
-  // cockpit からのメッセージを待ち続ける。1セッションにつき1本だけ。
-  function startPump($: Dollar): void {
-    if (pumping) return;
-    pumping = true;
-    const tick = async (): Promise<void> => {
-      let delay = 0;
-      try {
-        const id = await $.session.id();
-        const res = await $.http.fetch(inboxUrl(id), { socketPath, timeoutMs: POLL_TIMEOUT_MS });
-        if (res.ok) {
-          for (const text of parseInbox(res.text)) {
-            // 完了を待たずに次の受信へ。セッションが空けば順に1ターンずつ処理される。
-            $.prompt.submit({ text }).catch(() => {});
-          }
-        } else {
-          delay = RETRY_MS;
-        }
-      } catch {
-        delay = RETRY_MS;
-      }
-      $.clock.after(delay, () => void tick());
-    };
-    void tick();
-  }
+  const pump: Pump = { socketPath, running: false };
 
   on("session.start", async ($, e, next) => {
     const r = await next(e);
-    await send($, { kind: "session.start", interactive: e.isInteractive });
-    startPump($);
+    await send($, socketPath, { kind: "session.start", interactive: e.isInteractive });
+    startPump($, pump);
     return r;
   });
 
   on("session.end", async ($, e, next) => {
     const r = await next(e);
-    await send($, { kind: "session.end" });
+    await send($, socketPath, { kind: "session.end" });
     return r;
   });
 
   on("agent.spawn", async ($, e, next) => {
     const r = await next(e);
-    startPump($);
+    startPump($, pump);
     if (!denied(r)) {
-      await send($, {
+      await send($, socketPath, {
         kind: "agent.spawn",
         agentId: r.agentId,
         parentId: e.parentAgentId,
@@ -156,9 +162,9 @@ export function register(on: On, options?: Options): void {
   });
 
   on("tool.call", async ($, e, next) => {
-    await send($, { kind: "tool.call", agentId: e.agentId, tool: e.tool, callId: e.tool_use_id });
+    await send($, socketPath, { kind: "tool.call", agentId: e.agentId, tool: e.tool, callId: e.tool_use_id });
     const r = await next(e);
-    await send($, {
+    await send($, socketPath, {
       kind: "tool.done",
       agentId: e.agentId,
       tool: e.tool,
@@ -170,8 +176,8 @@ export function register(on: On, options?: Options): void {
 
   on("turn.complete", async ($, e, next) => {
     const r = await next(e);
-    startPump($);
-    await send($, { kind: "turn.complete", agentId: e.agentId, reason: e.reason, durationMs: e.durationMs });
+    startPump($, pump);
+    await send($, socketPath, { kind: "turn.complete", agentId: e.agentId, reason: e.reason, durationMs: e.durationMs });
     return r;
   });
 }

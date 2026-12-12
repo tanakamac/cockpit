@@ -25,3 +25,13 @@ cockpit は、手元のマシンで動く Claude Code のセッションを見�
 - `pull_request_target` は使わない。チェックアウトでは資格情報を残さない（`persist-credentials: false`）。
 - ワークフロー自体の危険な書き方は [zizmor](https://docs.zizmor.sh/) で検査する。
 - コードは CodeQL（Go、JavaScript/TypeScript、GitHub Actions）でスキャンする。
+
+## 配布物
+
+- リリースは `v` 付きタグの push でだけ作られる。ビルドは書き込み権限のないジョブで行い、Release を作るジョブだけが
+  `contents: write` を持つ（`GITHUB_TOKEN`。保存されたシークレットではない）。
+- 配布する tar.gz には [artifact attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)（来歴の証明）を付ける。
+  OIDC で署名するので鍵を保存しない。`gh attestation verify <ファイル> --repo tanakamac/cockpit` で確かめられる。
+- ビルドは再現できる（`-trimpath`、時刻と所有者をそろえた tar）。同じタグからは同じ `SHA256SUMS` ができる。
+- `install.sh` は HTTPS だけで取得し、`SHA256SUMS` と照合してから入れる。gh があれば来歴の証明も確かめ、合わなければ入れない。
+  管理者権限は使わない（既定の入れ先は `~/.local/bin`）。

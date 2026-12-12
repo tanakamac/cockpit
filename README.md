@@ -11,9 +11,41 @@ AIエージェント同士の連携を、グラフとして可視化するダッ
 
 両者は Unix ソケット（既定 `/tmp/cockpit.sock`）でつながります。
 
+## インストール
+
+macOS と Linux に対応しています。
+
+### cockpit 本体
+
+Go がなくても入れられます（GitHub Releases のバイナリを使います）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tanakamac/cockpit/main/install.sh | sh
+```
+
+- `~/.local/bin/cockpit` に入ります。場所は `COCKPIT_INSTALL_DIR`、版は `COCKPIT_VERSION=v0.1.0` のように変えられます。
+- ダウンロードしたファイルは Release の `SHA256SUMS` と照合してから入れます。[gh](https://cli.github.com) があれば、このリポジトリの GitHub Actions でビルドされたこと（来歴の証明）も確かめます。
+- 手で入れる場合は [Releases](https://github.com/tanakamac/cockpit/releases) から `cockpit_<OS>_<CPU>.tar.gz` を取り、`gh attestation verify <ファイル> --repo tanakamac/cockpit` で確かめられます。
+
+Go があれば：
+
+```sh
+go install github.com/tanakamac/cockpit/cmd/cockpit@latest
+```
+
+### Claude Code 側（cockpit-bridge）
+
+このリポジトリはプラグインのマーケットプレイスを兼ねています。Claude Code で：
+
+```
+/plugin install cockpit-bridge --marketplace tanakamac/cockpit
+```
+
+シェルからなら `claude plugin marketplace add tanakamac/cockpit` のあと `claude plugin install cockpit-bridge@cockpit`。
+
 ## 手元で試す
 
-必要なもの：Go、mod が使える Claude Code（v2.1.287 以降）。macOS か Linux。
+ソースから動かす場合。必要なもの：Go、mod が使える Claude Code（v2.1.287 以降）。macOS か Linux。
 
 1. cockpit を起動する
 

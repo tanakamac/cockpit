@@ -40,6 +40,9 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -race ./...
+      - name: Shell scripts
+        # install.sh は利用者の手元で動くので、シェルの書き方も検査する（shellcheck はランナーに入っている）。
+        run: shellcheck install.sh scripts/*.sh
       - name: No external modules
         # 依存を足すときは相談する方針（CLAUDE.md）。go.mod に require が現れたら落とす。
         run: |

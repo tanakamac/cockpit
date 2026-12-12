@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# リリース。v で始まるタグを push すると、macOS / Linux 向けのバイナリを作って GitHub Release に置く。
+# シークレットは一切使わない。
+# - Release を作る書き込み権限は、実行ごとに GitHub が発行する GITHUB_TOKEN を publish ジョブにだけ渡す
+# - 来歴の証明（artifact attestation）は OIDC で署名する。鍵やトークンを保存しない
+# - ビルドは書き込み権限のないジョブで行い、成果物だけを publish ジョブへ渡す
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Check versions
+        # タグと mod（プラグイン）の版がそろっていることを確かめる。
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          plugin=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' mod/cockpit-bridge/.claude-plugin/plugin.json)
+          if [ "v$plugin" != "$TAG" ]; then
+            echo "タグ $TAG と mod/cockpit-bridge/.claude-plugin/plugin.json の version ($plugin) が違います"
+            exit 1
+          fi
+      - name: Test
+        run: go test ./...
+      - name: Build
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/build-release.sh "$TAG" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # Release を作るため
+      id-token: write # 来歴の証明に OIDC で署名するため
+      attestations: write # 来歴の証明を記録するため
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes
